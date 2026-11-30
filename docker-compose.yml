@@ -1,0 +1,14 @@
+services:
+  fooocus:
+    build: .
+    env_file: .env
+    environment:
+      FOOOCUS_STATE_DIR: /app/.fooocus-state
+    ports:
+      - '127.0.0.1:7865:7865'
+    volumes:
+      # Docker initializes an empty named volume from the image directory.
+      - fooocus-state:/app/.fooocus-state
+
+volumes:
+  fooocus-state:

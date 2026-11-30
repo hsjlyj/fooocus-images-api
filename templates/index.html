@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#111117">
+  <title>Fooocus · 图像工作室</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='studio.css') }}">
+  <script src="{{ url_for('static', filename='studio.js') }}" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="shell topbar-inner">
+      <a class="brand" href="{{ url_for('index') }}">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M9 3H5a2 2 0 0 0-2 2v4m12-6h4a2 2 0 0 1 2 2v4M3 15v4a2 2 0 0 0 2 2h4m12-6v4a2 2 0 0 1-2 2h-4"/>
+            <path d="M12 7c0 3-2 5-5 5 3 0 5 2 5 5 0-3 2-5 5-5-3 0-5-2-5-5Z"/>
+          </svg>
+        </span>
+        <span>Fooocus</span>
+      </a>
+      <span class="model" role="status"><span class="model-label">当前模型</span> <span id="active-model" class="model-name">{{ model }}</span></span>
+    </div>
+  </header>
+
+  <main class="shell">
+    <section class="intro" aria-labelledby="title">
+      <p class="eyebrow">图像工作室</p>
+      <h1 id="title">从一个灵感开始</h1>
+      <p>用文字描述想生成的图像<span id="edits-intro"{% if not edits_enabled %} hidden{% endif %}>，也可以添加参考图并描述要修改的内容</span>。生成后可下载并保留喜欢的作品。</p>
+    </section>
+
+    <details id="api-settings-panel" class="panel api-settings" data-endpoint="{{ url_for('api_settings') }}">
+      <summary>生图 API 设置 <span class="settings-summary-hint">管理员</span></summary>
+      <div class="settings-content">
+        <p class="settings-intro">修改后会立即影响此工作室中的所有用户。保存设置不会调用图像服务。</p>
+        <form id="api-unlock-form" method="post" action="{{ url_for('api_settings') }}" autocomplete="off" novalidate>
+          <div class="field">
+            <label for="api-admin-token">管理员令牌</label>
+            <input id="api-admin-token" type="password" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="api-admin-hint" disabled>
+            <p id="api-admin-hint" class="field-hint">请输入部署时配置的管理员令牌。解锁后令牌只保留在当前页面的内存中。</p>
+          </div>
+          <button id="api-settings-unlock" class="primary" type="submit" disabled>解锁并读取设置</button>
+        </form>
+        <form id="api-settings-form" method="post" action="{{ url_for('api_settings') }}" autocomplete="off" novalidate hidden>
+          <p id="api-settings-source" class="settings-source"></p>
+          <fieldset id="api-settings-fields" class="settings-fields" disabled>
+            <legend class="sr-only">图像服务设置</legend>
+            <div class="field settings-mode">
+              <label for="api-mode">接口模式</label>
+              <div class="select-wrap">
+                <select id="api-mode" aria-describedby="api-mode-hint">
+                  <option value="openai">OpenAI 模式</option>
+                  <option value="compatible">兼容模式</option>
+                </select>
+                <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 7.5 5 5 5-5"/></svg>
+              </div>
+              <p id="api-mode-hint" class="field-hint">第三方服务若需要兼容模式，请按服务商的说明选择。</p>
+            </div>
+            <div class="field settings-base">
+              <label for="api-base-url">API 基础地址</label>
+              <input id="api-base-url" type="url" inputmode="url" autocapitalize="none" spellcheck="false" placeholder="https://api.openai.com/v1" aria-describedby="api-base-hint" required>
+              <p id="api-base-hint" class="field-hint">必填。请输入公网 HTTPS 基础地址（仅限 443 端口），不要添加生成接口路径、登录凭据、查询参数或片段。</p>
+            </div>
+            <div class="field settings-model">
+              <label for="api-model">图像模型</label>
+              <input id="api-model" type="text" autocapitalize="none" spellcheck="false" placeholder="gpt-image-1.5" aria-describedby="api-model-hint" required>
+              <p id="api-model-hint" class="field-hint">必填。请输入服务商提供的模型标识。</p>
+            </div>
+            <div class="field settings-key">
+              <label for="api-key">API 密钥</label>
+              <input id="api-key" type="password" autocomplete="new-password" autocapitalize="none" spellcheck="false" aria-describedby="api-key-state api-key-hint">
+              <p id="api-key-state" class="field-hint"></p>
+              <p id="api-key-hint" class="field-hint">留空仅保留同一模式、同一根地址下通过网页保存的密钥，不会沿用环境密钥。如果原配置已有密钥，切换模式或地址时须填写新密钥，不能复用原密钥。OpenAI 模式必须有密钥；无需密钥的兼容服务可以留空。</p>
+            </div>
+            <div class="field settings-edits">
+              <label for="api-compatible-edits" class="switch-label">
+                <input id="api-compatible-edits" type="checkbox" role="switch" aria-describedby="api-edits-hint">
+                <span>允许使用参考图编辑</span>
+              </label>
+              <p id="api-edits-hint" class="field-hint">两个模式均可开启。使用兼容模式时，请先确认服务商支持图片编辑。</p>
+            </div>
+          </fieldset>
+          <div class="settings-actions">
+            <button id="api-settings-save" class="primary" type="submit" disabled>保存设置</button>
+            <button id="api-settings-lock" class="secondary" type="button">锁定设置</button>
+          </div>
+        </form>
+        <p id="api-settings-status" class="settings-status" role="status" aria-atomic="true"></p>
+        <noscript><p class="error">启用 JavaScript 后才能管理 API 设置。</p></noscript>
+      </div>
+    </details>
+
+    <div class="workspace">
+      <section class="panel composer" aria-labelledby="composer-title">
+        <h2 id="composer-title">创作图像</h2>
+        <form id="generation-form" action="{{ url_for('generate') }}" method="post" enctype="multipart/form-data" novalidate>
+          <div class="field">
+            <label for="prompt">提示词</label>
+            <textarea id="prompt" name="prompt" rows="6" required maxlength="{{ max_prompt_length }}" placeholder="蓝调时刻的宁静海滨小镇，窗户透出暖光，用水粉画表现……"></textarea>
+            <div class="examples" aria-label="提示词示例">
+              <span>试试：</span>
+              <button type="button" class="example" data-prompt="广角远景：劲风吹过高山之巅，青柠绿的气象站小屋立在淡紫色晨光里，杂志专题胶片摄影风格。">高山晨光</button>
+              <button type="button" class="example" data-prompt="用墨水和水粉绘制一本野外图鉴的插图，描绘形态奇特的森林蘑菇，采用柔和的大地色调和温暖的象牙色纸张，不要文字。">森林图鉴</button>
+            </div>
+          </div>
+
+          <div class="field">
+            <label for="size">图像尺寸</label>
+            <div class="select-wrap">
+              <select id="size" name="size">
+                <option value="">模型默认尺寸</option>
+                {% for value, label in sizes %}
+                <option value="{{ value }}">{{ label }}</option>
+                {% endfor %}
+              </select>
+              <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 7.5 5 5 5-5"/></svg>
+            </div>
+          </div>
+
+          <div id="reference-field" class="field"{% if not edits_enabled %} hidden{% endif %}>
+            <p class="field-label">参考图 <span class="optional">（可选）</span></p>
+            <div class="file-picker">
+              <input id="image" name="image" type="file" accept="image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp" data-max-bytes="{{ max_upload_bytes }}" hidden{% if not edits_enabled %} disabled{% endif %}>
+              <button id="choose-image" type="button" aria-describedby="image-hint" disabled>选择参考图</button>
+              <span id="image-filename" class="file-name" role="status">未选择图片</span>
+            </div>
+            <p id="image-hint" class="field-hint">支持 PNG、JPEG 和 WebP，最大 10 MB、1600 万像素。请在提示词里描述你想修改的内容。</p>
+            <button type="button" id="clear-image" class="clear-image" hidden>移除参考图</button>
+          </div>
+
+          <div class="form-actions">
+            <button id="generate-button" class="primary" type="submit" disabled>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 4c0 4-2 6-6 6 4 0 6 2 6 6 0-4 2-6 6-6-4 0-6-2-6-6Zm8 10v6m-3-3h6m-2-14v4m-2-2h4"/></svg>
+              <span id="generate-label">生成图像</span>
+            </button>
+            <p id="generation-error" class="error" role="alert" hidden></p>
+            <noscript><p class="error">启用 JavaScript 后才能生成和下载图像。</p></noscript>
+            <a id="view-results" class="view-results" href="#results-title" hidden>查看生成结果</a>
+          </div>
+        </form>
+      </section>
+
+      <section class="panel results" aria-labelledby="results-title">
+        <div class="results-header">
+          <h2 id="results-title" tabindex="-1">生成结果</h2>
+          <span id="result-count" class="result-count" hidden></span>
+        </div>
+        <div id="result-state" class="result-state">
+          <p id="generation-status" class="sr-only" role="status"></p>
+          <div id="generation-progress" class="progress" hidden>
+            <div class="progress-track" aria-hidden="true"></div>
+            <p>正在生成图像，可能需要约一分钟。</p>
+          </div>
+          <div id="empty-gallery" class="empty-gallery">
+            <div class="empty-copy">
+              <span class="empty-mark" aria-hidden="true">
+                <svg viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="5" width="20" height="18" rx="3"/><circle cx="17.5" cy="10.5" r="2"/><path d="m5 20 6-6 3.5 3.5 2-2L23 22"/></svg>
+              </span>
+              <h3>还没有生成图像</h3>
+              <p>生成的图像会显示在这里。</p>
+            </div>
+          </div>
+          <div id="gallery" class="gallery" aria-busy="false" hidden></div>
+        </div>
+        <p class="results-foot">Fooocus 不会保存生成结果。请在再次生成或离开页面前下载想保留的图像。</p>
+      </section>
+    </div>
+  </main>
+
+  <template id="result-template">
+    <figure class="result-card">
+      <img decoding="async" alt="">
+      <figcaption>
+        <span class="result-label"></span>
+        <a class="download" download>
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 3v9m-3-3 3 3 3-3m3 4v3a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-3"/></svg>
+          下载 PNG
+        </a>
+      </figcaption>
+    </figure>
+  </template>
+</body>
+</html>

@@ -1,0 +1,14 @@
+**
+!requirements_versions.txt
+!launch.py
+!webui.py
+!images_api.py
+!api_settings.py
+!templates
+!templates/**
+!static
+!static/**
+**/.env
+**/.env.*
+**/.fooocus-state
+**/.fooocus-state/**
