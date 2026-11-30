@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#111117">
+  <title>Cloudflare/OpenAI 兼容生图</title>
+  <link rel="stylesheet" href="/static/studio.css">
+  <script src="/static/studio.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="shell topbar-inner">
+      <a class="brand" href="/">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M9 3H5a2 2 0 0 0-2 2v4m12-6h4a2 2 0 0 1 2 2v4M3 15v4a2 2 0 0 0 2 2h4m12-6v4a2 2 0 0 1-2 2h-4"/>
+            <path d="M12 7c0 3-2 5-5 5 3 0 5 2 5 5 0-3 2-5 5-5-3 0-5-2-5-5Z"/>
+          </svg>
+        </span>
+        <span>图像工作室</span>
+      </a>
+      <div class="topbar-actions">
+        <a class="comic-link" href="/comic/">小说转漫画 <span aria-hidden="true">↗</span></a>
+        <span class="model" role="status"><span class="model-label">当前模型</span> <span id="active-model" class="model-name">由上游决定</span></span>
+      </div>
+    </div>
+  </header>
+
+  <main class="shell">
+    <section class="intro" aria-labelledby="title">
+      <p class="eyebrow">Cloudflare/OpenAI 兼容生图</p>
+      <h1 id="title">从一个灵感开始</h1>
+      <p>用文字描述想生成的图像。生成后可下载并保留喜欢的作品。</p>
+    </section>
+
+    <details id="api-settings-panel" class="panel api-settings">
+      <summary>生图 API 设置 <span class="settings-summary-hint">管理员 · 只读</span></summary>
+      <div class="settings-content">
+        <p class="settings-intro">管理员令牌仅用于读取部署状态，不会修改配置或调用上游生图服务。</p>
+        <form id="api-unlock-form" method="post" autocomplete="off" novalidate>
+          <div class="field">
+            <label for="api-admin-token">管理员令牌</label>
+            <input id="api-admin-token" type="password" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="256" aria-describedby="api-admin-hint" required disabled>
+            <p id="api-admin-hint" class="field-hint">请输入此应用的管理员令牌，不要输入部署用的 <code>OPENAI_API_KEY</code>。提交时会清空输入框；如需清除未提交的令牌，请选择「锁定设置」。</p>
+          </div>
+          <button id="api-settings-unlock" class="primary" type="submit" disabled>解锁并读取设置</button>
+        </form>
+        <dl id="api-settings-details" class="settings-fields" hidden>
+          <div>
+            <dt>接口模式</dt>
+            <dd id="api-mode"></dd>
+          </div>
+          <div>
+            <dt>默认模型</dt>
+            <dd id="api-model"></dd>
+          </div>
+          <div>
+            <dt>已配置上游密钥</dt>
+            <dd id="api-key-state"></dd>
+          </div>
+        </dl>
+        <div id="api-settings-actions" class="settings-actions" hidden>
+          <button id="api-settings-lock" class="secondary" type="button" disabled>锁定设置</button>
+        </div>
+        <p id="api-settings-status" class="settings-status" role="status" aria-atomic="true"></p>
+        <noscript><p class="error">启用 JavaScript 后才能读取 API 设置。</p></noscript>
+      </div>
+    </details>
+
+    <div class="workspace">
+      <section class="panel composer" aria-labelledby="composer-title">
+        <h2 id="composer-title">创作图像</h2>
+        <form id="generation-form" action="/generate" method="post" autocomplete="off" novalidate>
+          <div class="field">
+            <label for="prompt">提示词</label>
+            <textarea id="prompt" name="prompt" rows="6" required maxlength="4000" placeholder="蓝调时刻的宁静海滨小镇，窗户透出暖光，用水粉画表现……" disabled></textarea>
+            <div class="examples" aria-label="提示词示例">
+              <span>试试：</span>
+              <button type="button" class="example" data-prompt="广角远景：劲风吹过高山之巅，青柠绿的气象站小屋立在淡紫色晨光里，杂志专题胶片摄影风格。" disabled>高山晨光</button>
+              <button type="button" class="example" data-prompt="用墨水和水粉绘制一本野外图鉴的插图，描绘形态奇特的森林蘑菇，采用柔和的大地色调和温暖的象牙色纸张，不要文字。" disabled>森林图鉴</button>
+            </div>
+          </div>
+
+          <div class="field">
+            <label for="size">图像尺寸</label>
+            <div class="select-wrap">
+              <select id="size" name="size" aria-describedby="size-hint" disabled>
+                <option value="">模型默认尺寸</option>
+                <option value="auto">自动 · 由模型选择</option>
+                <option value="1024x1024">方形 · 1024 × 1024</option>
+                <option value="1536x1024">横向 · 1536 × 1024</option>
+                <option value="1024x1536">纵向 · 1024 × 1536</option>
+              </select>
+              <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 7.5 5 5 5-5"/></svg>
+            </div>
+            <p id="size-hint" class="field-hint">支持的尺寸由上游服务和模型决定。不确定时，请使用模型默认尺寸。</p>
+          </div>
+
+          <div class="field">
+            <label for="generation-token">生图访问令牌</label>
+            <input id="generation-token" type="password" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="256" aria-describedby="generation-token-hint" required disabled>
+            <p id="generation-token-hint" class="field-hint">这是此应用的生图访问令牌，不是管理员令牌或部署用的 <code>OPENAI_API_KEY</code>。可在当前页面连续使用，离开页面时会清除。</p>
+          </div>
+
+          <div class="form-actions">
+            <button id="generate-button" class="primary" type="submit" disabled>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 4c0 4-2 6-6 6 4 0 6 2 6 6 0-4 2-6 6-6-4 0-6-2-6-6Zm8 10v6m-3-3h6m-2-14v4m-2-2h4"/></svg>
+              <span id="generate-label">生成图像</span>
+            </button>
+            <p id="generation-error" class="error" role="alert" hidden></p>
+            <noscript><p class="error">启用 JavaScript 后才能生成和下载图像。</p></noscript>
+            <a id="view-results" class="view-results" href="#results-title" hidden>查看生成结果</a>
+          </div>
+        </form>
+      </section>
+
+      <section class="panel results" aria-labelledby="results-title">
+        <div class="results-header">
+          <h2 id="results-title" tabindex="-1">生成结果</h2>
+          <span id="result-count" class="result-count" hidden></span>
+        </div>
+        <div class="result-state">
+          <p id="generation-status" class="sr-only" role="status" aria-atomic="true"></p>
+          <div id="generation-progress" class="progress" hidden>
+            <div class="progress-track" aria-hidden="true"></div>
+            <p>正在生成图像，请稍候。</p>
+          </div>
+          <div id="empty-gallery" class="empty-gallery">
+            <div class="empty-copy">
+              <span class="empty-mark" aria-hidden="true">
+                <svg viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="5" width="20" height="18" rx="3"/><circle cx="17.5" cy="10.5" r="2"/><path d="m5 20 6-6 3.5 3.5 2-2L23 22"/></svg>
+              </span>
+              <h3>还没有生成图像</h3>
+              <p>生成的图像会显示在这里。</p>
+            </div>
+          </div>
+          <div id="gallery" class="gallery" aria-busy="false" hidden></div>
+        </div>
+        <p class="results-foot">此页面不会保存生成结果。请在再次生成或离开页面前下载想保留的图像。</p>
+      </section>
+    </div>
+  </main>
+
+  <template id="result-template">
+    <figure class="result-card">
+      <img decoding="async" alt="">
+      <figcaption>
+        <span class="result-label"></span>
+        <a class="download" download>
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 3v9m-3-3 3 3 3-3m3 4v3a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-3"/></svg>
+          <span class="download-label"></span>
+        </a>
+      </figcaption>
+    </figure>
+  </template>
+</body>
+</html>

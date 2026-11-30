@@ -1,0 +1,30 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "fooocus-cloudflare",
+  "main": "src/worker.js",
+  "compatibility_date": "2026-11-21",
+  "compatibility_flags": ["global_fetch_strictly_public"],
+  "workers_dev": true,
+  "preview_urls": false,
+  "send_metrics": false,
+  "observability": { "enabled": false },
+  "assets": {
+    "directory": "./public",
+    "run_worker_first": ["/generate", "/api", "/api/*", "/v1", "/v1/*"]
+  },
+  "ratelimits": [
+    {
+      "name": "GENERATION_LIMIT",
+      "namespace_id": "64028301",
+      "simple": { "limit": 6, "period": 60 }
+    },
+    {
+      "name": "COMIC_PLAN_LIMIT",
+      "namespace_id": "64028302",
+      "simple": { "limit": 3, "period": 60 }
+    }
+  ],
+  "secrets": {
+    "required": ["OPENAI_API_KEY", "FOOOCUS_ADMIN_TOKEN", "FOOOCUS_GENERATION_TOKEN"]
+  }
+}

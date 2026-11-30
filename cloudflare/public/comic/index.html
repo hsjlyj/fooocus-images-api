@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f6f0e7">
+  <title>小说转漫画 · 分镜工坊</title>
+  <link rel="stylesheet" href="/static/comic.css">
+  <script type="module" src="/static/comic.js"></script>
+</head>
+<body>
+  <header class="site-header">
+    <nav class="shell header-inner" aria-label="应用导航">
+      <a class="brand" href="/comic/" aria-current="page"><span class="brand-mark" aria-hidden="true">漫</span>分镜工坊</a>
+      <a class="back-link" href="/"><span aria-hidden="true">←</span> 图像工作室</a>
+    </nav>
+  </header>
+
+  <main class="shell">
+    <section class="intro" aria-labelledby="comic-title">
+      <div>
+        <p class="eyebrow"><span>故事实验室</span><span lang="en">STORY / IN PANELS</span></p>
+        <h1 id="comic-title">小说转漫画<span aria-hidden="true">。</span></h1>
+        <p class="intro-copy">把一段小说变成一页漫画。系统先规划分镜，再逐格绘制；对白和旁白由网页排版，最后可下载整页 PNG。</p>
+      </div>
+      <div class="cover-mark" aria-hidden="true"><span>页 / 01</span><b>分镜</b><span>一段故事，一页纸。</span></div>
+    </section>
+
+    <div class="workspace">
+      <section class="card compose" aria-labelledby="compose-title">
+        <h2 id="compose-title"><span class="section-number" aria-hidden="true">01</span> 写入故事</h2>
+        <p id="comic-capability" class="capability" role="status">正在读取漫画功能配置…</p>
+        <form id="comic-form" method="post" autocomplete="off" novalidate>
+          <div class="field">
+            <div class="field-head">
+              <label for="comic-text">小说片段</label>
+              <span id="comic-count" class="count">0 字</span>
+            </div>
+            <textarea id="comic-text" rows="8" aria-describedby="comic-text-hint comic-count" placeholder="例如：雨停时，小满发现门缝里压着一张旧车票。" required></textarea>
+            <p class="hint" id="comic-text-hint">建议粘贴一段情节完整、人物不太多的短篇片段。</p>
+          </div>
+          <div class="field">
+            <label for="comic-style">漫画风格</label>
+            <select id="comic-style" aria-describedby="comic-style-description" disabled>
+              <option value="auto">自动</option>
+            </select>
+            <p id="comic-style-description" class="hint style-description" aria-live="polite">根据故事选择画风。</p>
+          </div>
+          <div class="field">
+            <label for="comic-token">生图访问令牌</label>
+            <input id="comic-token" type="password" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="256" aria-describedby="comic-token-hint">
+            <p class="hint" id="comic-token-hint">使用部署的生图访问令牌，不是上游 API 密钥。提交后清空输入框，只在当前页面内存中保留成功会话的令牌，供重试使用。</p>
+          </div>
+          <button id="comic-submit" class="primary" type="submit" disabled>生成漫画<span aria-hidden="true"> →</span></button>
+          <p id="comic-plan-error" class="error" role="alert" hidden></p>
+        </form>
+        <noscript><p class="error">此页面需要启用 JavaScript 才能生成漫画。</p></noscript>
+      </section>
+
+      <section class="card proof" aria-labelledby="proof-title">
+        <div class="proof-heading">
+          <h2 id="proof-title"><span class="section-number" aria-hidden="true">02</span> 漫画校样</h2>
+          <span id="comic-active-style" class="style-tag" hidden></span>
+        </div>
+        <p id="comic-active-mode" class="hint active-mode" hidden></p>
+        <p id="comic-status" class="status" role="status" tabindex="-1" data-stage="idle">尚无漫画。提交小说片段后，分镜和整页校样会出现在这里。</p>
+
+        <div id="comic-reference" class="reference" hidden>
+          <div>
+            <strong>角色参考图</strong>
+            <p id="comic-reference-status" class="hint"></p>
+          </div>
+          <button id="comic-reference-retry" class="secondary" type="button" hidden>重试参考图</button>
+        </div>
+        <ol id="comic-panels" class="panels" aria-label="各分镜生成状态" hidden></ol>
+        <div id="comic-preview" class="preview" data-state="blank">
+          <div id="comic-empty" class="empty" aria-hidden="true">
+            <div class="empty-grid"><i></i><i></i><i></i></div>
+            <p>校样纸 · 等待故事入场</p>
+          </div>
+          <canvas id="comic-canvas" width="1" height="1" role="img" aria-label="按从上到下、从左到右排列的整页漫画；文字内容见下方分镜文字稿" hidden></canvas>
+        </div>
+        <p id="comic-preview-error" class="error" role="alert" hidden></p>
+        <details id="comic-transcript" hidden>
+          <summary>查看分镜文字稿</summary>
+          <div id="comic-transcript-content"></div>
+        </details>
+        <div id="comic-export" class="export" hidden>
+          <p id="comic-download-hint" class="hint"></p>
+          <button id="comic-download" class="secondary" type="button" aria-describedby="comic-download-hint" aria-disabled="true">下载整页 PNG <span aria-hidden="true">↓</span></button>
+        </div>
+        <p id="comic-export-error" class="error" role="alert" hidden></p>
+      </section>
+    </div>
+  </main>
+  <footer class="shell site-footer">分镜工坊 <span aria-hidden="true">/</span> 由故事驱动，逐格成像。</footer>
+</body>
+</html>
