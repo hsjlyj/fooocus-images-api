@@ -8,7 +8,7 @@
   },
   "scripts": {
     "build": "wrangler deploy --dry-run --outdir dist",
-    "test": "node --test test/smoke.test.js test/comic.test.js",
+    "test": "node --test test/smoke.test.js test/comic.test.js test/comic-work.test.js test/pwa.test.js",
     "preview:fixture": "node test/preview.mjs"
   },
   "devDependencies": {

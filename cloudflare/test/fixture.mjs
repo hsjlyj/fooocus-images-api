@@ -15,6 +15,25 @@ const modules = [basename(main), ...readdirSync(modulesRoot, { withFileTypes: tr
   .map((entry) => entry.name)]
   .map((name) => ({ type: "ESModule", path: resolve(modulesRoot, name) }));
 
+// Added only to long-work fixtures. Never part of the real Worker or the browser bundle.
+const longWorkEntry = { type: "ESModule", path: resolve(modulesRoot, "__local_long_work_fixture.mjs"), contents: `
+  import worker from './${basename(main)}';
+  const realNow = Date.now.bind(Date);
+  let advance = 0;
+  Date.now = () => realNow() + advance;
+  export default { async fetch(request, env, ctx) {
+    const path = new URL(request.url).pathname;
+    if (path === '/api/_local-fixture/clock' && request.method === 'POST') {
+      const ms = (await request.json()).ms;
+      if (!Number.isSafeInteger(ms) || ms < 0 || ms > 40000000000) return new Response(null, { status: 400 });
+      advance = ms;
+      return Response.json({ advance });
+    }
+    if (path === '/api/_local-fixture/long') return env.LOCAL_LONG_SCENARIO.fetch(request);
+    return worker.fetch(request, env, ctx);
+  } };
+` };
+
 export const HOST = "127.0.0.1";
 export const PREVIEW_PORT = 8787;
 export const GENERATION_TOKEN = "local-preview-generation-token-not-a-secret";
@@ -47,6 +66,7 @@ export function createFixture({
   edits = ({ parts }) => fixtureImageResponse(parts.find(({ field }) => field === "response_format")?.value),
   text = previewCompletion,
   cdn = () => new Response(JPEG, { headers: { "Content-Type": "image/jpeg" } }),
+  longControl,
 } = {}) {
   const vars = {
     OPENAI_BASE_URL: baseURL,
@@ -125,14 +145,16 @@ export function createFixture({
     compatibilityDate: wrangler.compatibility_date,
     compatibilityFlags: wrangler.compatibility_flags,
     modulesRoot,
-    modules,
+    modules: longControl ? [longWorkEntry, ...modules] : modules,
     bindings: vars,
+    ...(longControl && { serviceBindings: { LOCAL_LONG_SCENARIO: longControl } }),
     assets: {
       directory: resolve(root, wrangler.assets.directory),
       routerConfig: { has_user_worker: true },
       run_worker_first: wrangler.assets.run_worker_first,
     },
-    ratelimits: Object.fromEntries(wrangler.ratelimits.map(({ name, ...rule }) => [name, rule])),
+    ratelimits: Object.fromEntries(wrangler.ratelimits.map(({ name, ...rule }) => [name,
+      longControl ? { ...rule, simple: { ...rule.simple, limit: 200 } } : rule])),
     outboundService,
     unsafeRegisterWorker: false,
   }));

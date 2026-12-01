@@ -27,15 +27,15 @@ export function exactFields(value, fields) {
     && fields.every((field) => Object.hasOwn(value, field));
 }
 
-export function readNovel(value, previous = false) {
+export function readNovel(value, previous = false, minNovel = comicLimits.minNovel) {
   if (typeof value === "string" && value.isWellFormed()) {
     const novel = value.normalize("NFC").replace(/\r\n?/g, "\n").trim();
     const length = charactersIn(novel);
-    if (length >= (previous ? 0 : comicLimits.minNovel) && length <= (previous ? comicLimits.maxPrevious : comicLimits.maxNovel)
+    if (length >= (previous ? 0 : minNovel) && length <= (previous ? comicLimits.maxPrevious : comicLimits.maxNovel)
         && !BAD_LINE.test(novel.replace(/[\t\n]/g, ""))) return novel;
   }
   if (previous) throw new HttpError(400, `前文不能超过 ${comicLimits.maxPrevious} 字或含控制字符。`, "invalid_previous");
-  throw new HttpError(400, `请输入 ${comicLimits.minNovel}–${comicLimits.maxNovel} 字的小说片段，且不含控制字符。`, "invalid_novel");
+  throw new HttpError(400, `请输入 ${minNovel}–${comicLimits.maxNovel} 字的小说片段，且不含控制字符。`, "invalid_novel");
 }
 
 function invalidPlan() {
@@ -174,7 +174,7 @@ function textUnavailable() {
   return new HttpError(502, "文本模型暂不可用，请联系管理员检查接口、模型和密钥。", "text_upstream_unavailable");
 }
 
-export async function planComic(novel, preset, provider, secrets, previous = "") {
+export async function requestComicText(system, input, provider, secrets) {
   const signal = AbortSignal.timeout(provider.timeoutMs);
   let payload;
   try {
@@ -183,8 +183,7 @@ export async function planComic(novel, preset, provider, secrets, previous = "")
       headers: { Authorization: `Bearer ${provider.key}`, "Content-Type": "application/json", Accept: "application/json" },
       body: JSON.stringify({
         model: provider.model,
-        messages: [{ role: "system", content: systemPrompt(preset) },
-          { role: "user", content: JSON.stringify({ novel, ...(previous && { previous }) }) }],
+        messages: [{ role: "system", content: system }, { role: "user", content: JSON.stringify(input) }],
       }),
       signal, redirect: "manual", cache: "no-store",
     });
@@ -218,15 +217,18 @@ export async function planComic(novel, preset, provider, secrets, previous = "")
       || (choice.finish_reason != null && choice.finish_reason !== "stop") || hasCredentialEcho(payload, secrets)) {
     throw invalidPlan();
   }
-  let value;
   try {
     const content = message.content.trim();
     const fenced = /^```(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n```$/i.exec(content);
-    value = JSON.parse(fenced?.[1] ?? content);
+    return JSON.parse(fenced?.[1] ?? content);
   } catch {
     throw invalidPlan();
   }
-  const sensitive = [...secrets, novel, ...(previous.length >= comicLimits.minNovel ? [previous] : [])];
+}
+
+export async function planComic(novel, preset, provider, secrets, previous = "") {
+  const value = await requestComicText(systemPrompt(preset), { novel, ...(previous && { previous }) }, provider, secrets);
+  const sensitive = [...secrets, ...[novel, previous].filter((item) => item.length >= comicLimits.minNovel)];
   if (hasCredentialEcho(value, sensitive)) throw invalidPlan();
   const plan = validatePlan(value, { id: preset.id, fixed: Boolean(preset.prompt) }, Boolean(previous), invalidPlan, novel);
   if (hasCredentialEcho(plan, sensitive)) throw invalidPlan();

@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f6f0e7">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
+  <script defer src="/static/pwa.js"></script>
+  <title>长篇作品 · 分镜工坊</title>
+  <link rel="stylesheet" href="/static/comic.css">
+  <link rel="stylesheet" href="/static/comic-works.css">
+  <script type="module" src="/static/comic-works.js"></script>
+</head>
+<body>
+  <header class="site-header">
+    <nav class="shell header-inner" aria-label="应用导航">
+      <a class="brand" href="/comic/works/" aria-current="page"><span class="brand-mark" aria-hidden="true">漫</span>长篇作品</a>
+      <a class="back-link" href="/comic/">← 单页漫画</a>
+    </nav>
+  </header>
+  <main id="comic-works-app" class="shell work-layout">
+    <p role="status">正在打开本地作品库…</p>
+    <noscript><p class="error">启用 JavaScript 后才能使用本地作品库。</p></noscript>
+  </main>
+  <footer class="shell site-footer">分镜工坊 / 长篇作品</footer>
+</body>
+</html>

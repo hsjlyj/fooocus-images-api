@@ -123,6 +123,12 @@ export async function readRaster(response, maxSide, byteLimit) {
     throw new ComicError(invalidRaster);
   }
   const blob = await readBlob(response, byteLimit, `返回的图像超过 ${byteLimit / MiB} MiB，无法使用。`);
+  const bitmap = await decodeRaster(blob, maxSide, byteLimit);
+  return { blob, bitmap };
+}
+
+export async function decodeRaster(blob, maxSide = 1600, byteLimit = 16 * MiB) {
+  if (!(blob instanceof Blob) || !MIME_TYPES.has(blob.type) || blob.size > byteLimit) throw new ComicError(invalidRaster);
   const [w, h] = await rasterSize(blob);
   const scale = Math.min(1, maxSide / Math.max(w, h));
   const width = Math.max(1, Math.round(w * scale));
@@ -138,7 +144,7 @@ export async function readRaster(response, maxSide, byteLimit) {
     bitmap.close();
     throw new ComicError("此浏览器未能安全缩小图像，未保留这次结果。");
   }
-  return { blob, bitmap };
+  return bitmap;
 }
 
 const WIDTH = 864;

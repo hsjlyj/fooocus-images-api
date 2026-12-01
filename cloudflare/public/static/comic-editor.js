@@ -81,13 +81,13 @@ export function scriptIssue(plan) {
   return "";
 }
 
-export function buildEditor(root, current, onEdit) {
+export function buildEditor(root, current, onEdit, hooks = {}) {
   const { plan, novel, previous } = current;
   const opened = new Set([...root.querySelectorAll("details[open]")].map((item) => item.dataset.section));
   const before = root.childElementCount === 0;
   const refresh = (pref) => {
     onEdit();
-    buildEditor(root, current, onEdit);
+    buildEditor(root, current, onEdit, hooks);
     const section = pref && root.querySelector(`[data-section="${pref}"]`);
     if (section) {
       section.open = true;
@@ -106,7 +106,8 @@ export function buildEditor(root, current, onEdit) {
   };
   const source = section("source", "核对原文");
   source.append(element("p", novel, "edit-source"));
-  if (previous) source.append(element("strong", "紧接的前文"), element("p", previous, "edit-source"));
+  if (hooks.sourceNote) source.append(element("p", hooks.sourceNote, "hint"));
+  if (previous) source.append(element("strong", hooks.previousLabel ?? "紧接的前文"), element("p", previous, "edit-source"));
   const story = section("story", "标题与故事线", true);
   story.append(field("标题", "title", plan, "title", { max: 36 }));
   if (plan.styleId === "auto") story.append(field("画风描述", "visualStyle", plan, "visualStyle", { max: 220, rows: 2 }));
@@ -115,7 +116,7 @@ export function buildEditor(root, current, onEdit) {
   }
 
   const castEditor = section("cast", "角色卡 · 身份与造型");
-  castEditor.append(element("p", "角色 ID 在当前页保持稳定。更换服饰或外观时，请注明造型版本。", "hint"));
+  castEditor.append(element("p", hooks.castNote ?? "角色 ID 在当前页保持稳定。更换服饰或外观时，请注明造型版本。", "hint"));
   const changes = element("div", "", "actions");
   const maxCharacters = 6;
   if (plan.characters.length < maxCharacters) {
@@ -131,7 +132,9 @@ export function buildEditor(root, current, onEdit) {
   }
   for (const [i, role] of plan.characters.entries()) {
     const group = element("div", "", "edit-lines");
-    group.append(element("strong", role.id), field("角色姓名", `characters.${i}.name`, role, "name", { max: 20 }),
+    group.append(element("strong", role.id));
+    if (hooks.renderRole) hooks.renderRole(group, role, () => refresh("cast"));
+    else group.append(field("角色姓名", `characters.${i}.name`, role, "name", { max: 20 }),
       field("脸、发型、体态、服装及辨识物", `characters.${i}.appearance`, role, "appearance", { max: 180, rows: 3 }),
       field("造型版本", `characters.${i}.lookVersion`, role, "lookVersion", { max: 32 }));
     const drop = button(`移除角色 ${role.id}`);
@@ -154,7 +157,7 @@ export function buildEditor(root, current, onEdit) {
     node.append(field("画面：时地、镜头、动作、表情、道具和留白", `${path}.scene`, panel, "scene", { max: 240, rows: 4 }));
     const cast = element("div", "", "edit-grid");
     for (const role of plan.characters) {
-      cast.append(input(`在场：${role.id} ${role.name}`, `${path}.cast.${role.id}`, panel.characters.includes(role.id), (include) => {
+      cast.append(input(`在场：${role.id} ${hooks.roleName?.(role) ?? role.name}`, `${path}.cast.${role.id}`, panel.characters.includes(role.id), (include) => {
         if (include) {
           panel.characters.push(role.id);
           panel.positions.push({ id: role.id, x: Math.min(85, 28 + 12 * (panel.positions.length)), y: 50 });
@@ -180,7 +183,7 @@ export function buildEditor(root, current, onEdit) {
       const line = element("div", "", "edit-lines");
       const words = element("strong", `第 ${j + 1} 条文字`);
       const speakerOptions = { caption: "旁白（无说话人）" };
-      for (const role of plan.characters) if (panel.characters.includes(role.id)) speakerOptions[role.id] = `${role.id} ${role.name} · 对白`;
+      for (const role of plan.characters) if (panel.characters.includes(role.id)) speakerOptions[role.id] = `${role.id} ${hooks.roleName?.(role) ?? role.name} · 对白`;
       if (entry.kind === "dialogue" && !Object.hasOwn(speakerOptions, entry.speaker)) speakerOptions[entry.speaker] = `${entry.speaker} · 不在场，请更正`;
       line.append(words, input("旁白或说话人", `${linePath}.speaker`, entry.speaker ?? "caption", (value) => {
         entry.kind = value === "caption" ? "caption" : "dialogue";
@@ -246,6 +249,9 @@ export function buildEditor(root, current, onEdit) {
     }
     if (plan.panels.length > 3) {
       const drop = button("删除该镜头");
+      const blocked = hooks.removePanelReason?.(panel);
+      drop.disabled = Boolean(blocked);
+      if (blocked) drop.title = blocked;
       drop.addEventListener("click", () => {
         plan.panels.splice(i, 1);
         current.lettering.splice(i, 1);
@@ -253,6 +259,7 @@ export function buildEditor(root, current, onEdit) {
         refresh(`shot-${Math.min(i, plan.panels.length - 1)}`);
       });
       order.append(drop);
+      if (blocked) node.append(element("p", blocked, "hint"));
     }
     node.append(order);
     return node;

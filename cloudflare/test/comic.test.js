@@ -195,7 +195,7 @@ test("comic page and public options are free; mutations require authorization an
 
   const active = fixture(t);
   for (const [path, payload] of [[PLAN, { novel: NOVEL }], [APPROVE, { ticket: "placeholder", plan: {} }],
-    [REFERENCE, { ticket: "placeholder" }], [APPROVE_REFERENCE, referenceForm("placeholder", "placeholder")],
+    [REFERENCE, { ticket: "placeholder" }], [APPROVE_REFERENCE, { ticket: "placeholder" }],
     [PANEL, { ticket: "placeholder", index: 1 }]]) {
     await errorResponse(await active.request(path, post(payload, undefined, null)), 401);
     await errorResponse(await active.request(path, post(payload, undefined, ADMIN_TOKEN)), 401);

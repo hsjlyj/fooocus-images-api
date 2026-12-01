@@ -3,6 +3,7 @@ import { Response } from "miniflare";
 import { CDN_URL, createFixture, fixtureImageResponse, HOST, JPEG, MODEL, PREVIEW_PORT } from "./fixture.mjs";
 import { URL_PANEL_SCENE, previewCompletion } from "./fixtures/comic.mjs";
 import { largePNG } from "./fixtures/large-image.mjs";
+import { longScenario } from "./fixtures/long-work.mjs";
 
 const args = process.argv.slice(2);
 const has = (flag) => args.includes(`--${flag}`);
@@ -28,6 +29,7 @@ function previewImage(format) {
   if (!png) return fixtureImageResponse(format);
   return Response.json({ data: [format === "url" ? { url: CDN_URL } : { b64_json: base64 }] });
 }
+const long = has("long-work") ? longScenario(JPEG) : null;
 
 const { mf } = createFixture({
   port, model: MODEL, delayMs: 350, record: false, comic: true,
@@ -60,6 +62,7 @@ const { mf } = createFixture({
     trace("cdn");
     return png ? new Response(png, { headers: { "Content-Type": "image/png" } }) : new Response(JPEG, { headers: { "Content-Type": "image/jpeg" } });
   },
+  ...(long && { longControl: long.control, text: long.text, provider: long.provider, edits: long.edits, cdn: long.cdn }),
 });
 let stopping;
 function stop() {
@@ -81,6 +84,7 @@ try {
     console.log(`LOCAL TEST FIXTURE - NOT AI GENERATED ready at http://${HOST}:${port}/`);
     console.log("Offline fixture: all Worker egress is mocked or blocked.");
     console.log(`Comic preview: http://${HOST}:${port}/comic/`);
+    if (long) console.log(`Long comic preview: http://${HOST}:${port}/comic/works/ (QA clock and higher limits, no real providers)`);
     if (png) console.log("Large result fixture: 9 MiB PNG for the workbench and each finished panel; small JPEG reference.");
   }
 } catch {
