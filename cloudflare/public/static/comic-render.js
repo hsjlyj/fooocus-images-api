@@ -1,6 +1,8 @@
 export class ComicError extends Error {}
 
-const MAX_RASTER_BYTES = 8 * 1024 * 1024;
+const HEADER_BYTES = 64 * 1024;
+const NEED_MORE_HEADER = Symbol("need more raster header");
+const MiB = 1024 * 1024;
 const MAX_SOURCE_PIXELS = 16 * 1024 * 1024;
 const MIME_TYPES = new Set(["image/png", "image/jpeg", "image/webp"]);
 const invalidRaster = "接口没有返回可用的静态 PNG、JPEG 或 WebP 图像。";
@@ -34,40 +36,45 @@ export async function readBlob(response, limit, message) {
   return new Blob(chunks, { type: mediaType(response) });
 }
 
-function jpegSize(view) {
-  if (view.getUint16(0) !== 0xffd8 || view.getUint16(view.byteLength - 2) !== 0xffd9) return;
+function jpegSize(view, totalBytes) {
+  if (view.getUint16(0) !== 0xffd8) return;
   let pos = 2;
-  while (pos + 4 <= view.byteLength && view.getUint8(pos++) === 0xff) {
+  while (pos + 4 <= totalBytes) {
+    if (pos >= view.byteLength) return NEED_MORE_HEADER;
+    if (view.getUint8(pos++) !== 0xff) return;
     while (pos < view.byteLength && view.getUint8(pos) === 0xff) pos++;
-    if (pos + 3 > view.byteLength) return;
+    if (pos + 3 > totalBytes) return;
+    if (pos + 3 > view.byteLength) return NEED_MORE_HEADER;
     const marker = view.getUint8(pos++);
     const length = view.getUint16(pos);
-    if (marker === 0xda || marker === 0xd9 || length < 2 || pos + length > view.byteLength) return;
+    if (marker === 0xda || marker === 0xd9 || length < 2 || pos + length > totalBytes) return;
     if (marker >= 0xc0 && marker <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(marker)) {
-      if (length >= 8) return [view.getUint16(pos + 5), view.getUint16(pos + 3)];
-      return;
+      if (length < 8) return;
+      if (pos + 7 > view.byteLength) return NEED_MORE_HEADER;
+      return [view.getUint16(pos + 5), view.getUint16(pos + 3)];
     }
     pos += length;
   }
 }
 
-function pngSize(view) {
-  if (view.byteLength < 45 || view.getUint32(0) !== 0x89504e47 || view.getUint32(4) !== 0x0d0a1a0a ||
+function pngSize(view, totalBytes) {
+  if (totalBytes < 45 || view.getUint32(0) !== 0x89504e47 || view.getUint32(4) !== 0x0d0a1a0a ||
       view.getUint32(8) !== 13 || view.getUint32(12) !== 0x49484452) return;
-  for (let pos = 33; pos + 12 <= view.byteLength;) {
+  for (let pos = 33; pos + 12 <= totalBytes;) {
+    if (pos + 8 > view.byteLength) return NEED_MORE_HEADER;
     const length = view.getUint32(pos);
     const chunk = view.getUint32(pos + 4);
-    if (pos + length + 12 > view.byteLength || chunk === 0x6163544c) return; // Reject APNG (acTL).
+    if (pos + length + 12 > totalBytes || chunk === 0x6163544c) return; // Reject APNG (acTL before IDAT).
     if (chunk === 0x49444154) return [view.getUint32(16), view.getUint32(20)];
     pos += length + 12;
   }
 }
 
-function webpSize(view) {
-  if (view.byteLength < 26 || view.getUint32(0) !== 0x52494646 || view.getUint32(8) !== 0x57454250 ||
-      view.getUint32(4, true) + 8 !== view.byteLength) return;
+function webpSize(view, totalBytes) {
+  if (totalBytes < 26 || view.getUint32(0) !== 0x52494646 || view.getUint32(8) !== 0x57454250 ||
+      view.getUint32(4, true) + 8 !== totalBytes) return;
   const length = view.getUint32(16, true);
-  if (length + 20 > view.byteLength) return;
+  if (length + 20 > totalBytes) return;
   switch (view.getUint32(12)) {
     case 0x56503858: // Extended (VP8X); animated WebP is not a still image.
       if (length === 10 && !(view.getUint8(20) & 2)) {
@@ -90,20 +97,32 @@ function webpSize(view) {
 
 async function rasterSize(blob) {
   if (blob.size < 12) throw new ComicError(invalidRaster);
-  const view = new DataView(await blob.arrayBuffer());
-  const size = blob.type === "image/png" ? pngSize(view) : blob.type === "image/jpeg" ? jpegSize(view) : webpSize(view);
-  if (!size?.every((dimension) => dimension > 0)) throw new ComicError(invalidRaster);
+  const jpeg = blob.type === "image/jpeg";
+  const parseSize = jpeg ? jpegSize : blob.type === "image/png" ? pngSize : webpSize;
+  let view = new DataView(await blob.slice(0, HEADER_BYTES).arrayBuffer());
+  let size = parseSize(view, blob.size);
+  // Some valid PNG ancillary chunks or JPEG marker segments put dimensions/animation metadata
+  // beyond the prefix. Only then inspect the full Blob, already bounded by the response budget.
+  if (size === NEED_MORE_HEADER) {
+    view = new DataView(await blob.arrayBuffer());
+    size = parseSize(view, blob.size);
+  }
+  if (!Array.isArray(size) || !size.every((dimension) => dimension > 0)) throw new ComicError(invalidRaster);
+  if (jpeg) {
+    const footer = view.byteLength === blob.size ? view : new DataView(await blob.slice(-2).arrayBuffer());
+    if (footer.getUint16(footer.byteLength - 2) !== 0xffd9) throw new ComicError(invalidRaster);
+  }
   const [w, h] = size;
   if (w > 8192 || h > 8192 || w * h > MAX_SOURCE_PIXELS) throw new ComicError("返回的图像尺寸过大，浏览器无法安全处理。");
   return size;
 }
 
-export async function readRaster(response, maxSide) {
+export async function readRaster(response, maxSide, byteLimit) {
   if (!MIME_TYPES.has(mediaType(response))) {
     void response.body?.cancel().catch(() => {});
     throw new ComicError(invalidRaster);
   }
-  const blob = await readBlob(response, MAX_RASTER_BYTES, "返回的图像超过 8 MiB，无法使用。");
+  const blob = await readBlob(response, byteLimit, `返回的图像超过 ${byteLimit / MiB} MiB，无法使用。`);
   const [w, h] = await rasterSize(blob);
   const scale = Math.min(1, maxSide / Math.max(w, h));
   const width = Math.max(1, Math.round(w * scale));
@@ -125,198 +144,275 @@ export async function readRaster(response, maxSide) {
 const WIDTH = 864;
 const MAX_HEIGHT = 4096;
 const MARGIN = 24;
-const GUTTER = 16;
+const GAP = 16;
 const PAGE_WIDTH = WIDTH - MARGIN * 2;
-const REGULAR_WIDTH = (PAGE_WIDTH - GUTTER) / 2;
-const fontFamily = 'system-ui, "PingFang SC", "Microsoft YaHei", sans-serif';
-const dialogueFont = `28px ${fontFamily}`;
-const speakerFont = `bold 23px ${fontFamily}`;
-const captionFont = `26px ${fontFamily}`;
-const words = typeof Intl.Segmenter === "function" ? new Intl.Segmenter("zh", { granularity: "word" }) : null;
+const FONT = 'system-ui, "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif';
+const dialogueFont = `27px ${FONT}`;
+const captionFont = `26px ${FONT}`;
+const speakerFont = `bold 22px ${FONT}`;
+const titleFont = `bold 46px ${FONT}`;
 const graphemes = typeof Intl.Segmenter === "function" ? new Intl.Segmenter("zh") : null;
+const startPunct = /^[，。、：；？！…）〕］】》〉」』’”％,.!?;:%)\]}]/u;
+const endPunct = /[（〔［【《〈「『‘“([{]$/u;
+const latinWord = /^[\p{Script=Latin}\p{N}_]+$/u;
+const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
 
 function wrap(ctx, text, width, font) {
   ctx.font = font;
-  const paragraphs = text.trim().replace(/\r\n?/gu, "\n").split("\n");
+  const units = graphemes ? [...graphemes.segment(text)].map(({ segment }) => segment) : [...text];
   const lines = [];
-  let line = "";
-  const flush = () => {
-    if (line.trim()) lines.push(line.trimEnd());
-    line = "";
-  };
-  for (const paragraph of paragraphs) {
-    const source = paragraph.trim().replace(/\s+/gu, " ");
-    if (!source && paragraphs.length > 1) lines.push("");
-    const tokens = words ? Array.from(words.segment(source), ({ segment }) => segment) : source.match(/[A-Za-z0-9]+|./gu) ?? [];
-    for (const token of tokens) {
-      if (token === " " && !line) continue;
-      if (ctx.measureText(line + token).width <= width) {
-        line += token;
-        continue;
-      }
-      flush();
-      if (token === " ") continue;
-      if (ctx.measureText(token).width <= width) {
-        line = token;
-        continue;
-      }
-      const units = graphemes ? Array.from(graphemes.segment(token), ({ segment }) => segment) : Array.from(token);
-      for (const unit of units) {
-        if (line && ctx.measureText(line + unit).width > width) flush();
-        line += unit;
-      }
-    }
-    flush();
+  for (let i = 0; i < units.length;) {
+    let j = i + 1;
+    while (j < units.length && ctx.measureText(units.slice(i, j + 1).join("")).width <= width) j++;
+    let cut = j;
+    while (cut > i + 1 && (startPunct.test(units[cut] ?? "") || endPunct.test(units[cut - 1]) ||
+      (latinWord.test(units[cut] ?? "") && latinWord.test(units[cut - 1])))) cut--;
+    if (cut === i + 1 && (startPunct.test(units[cut] ?? "") || endPunct.test(units[i]) || latinWord.test(units[i]))) cut = j;
+    lines.push(units.slice(i, cut).join(""));
+    i = cut;
   }
   return lines;
 }
 
-function panelRows(panels) {
-  const rows = [];
-  for (let i = 0; i < panels.length; i++) {
-    const panel = panels[i];
-    if (panel.layout === "regular" && panels[i + 1]?.layout === "regular") rows.push([panel, panels[++i]]);
-    else rows.push([panel]);
+// 3: establish → inset turn → tall landing. 4/5: unequal progression pair; 5 adds a full turn.
+function rowsFor(count) {
+  const full = (index, h) => [{ index, x: MARGIN, width: PAGE_WIDTH, h }];
+  if (count === 3) return [full(0, 334), [{ index: 1, x: MARGIN + 69, width: PAGE_WIDTH - 138, h: 310 }], full(2, 465)];
+  const left = count === 4 ? 348 : 422;
+  const pair = [{ index: 1, x: MARGIN, width: left, h: 355 },
+    { index: 2, x: MARGIN + left + GAP, width: PAGE_WIDTH - left - GAP, h: 355 }];
+  return count === 4 ? [full(0, 334), pair, full(3, 465)] : [full(0, 320), pair, full(3, 427), full(4, 360)];
+}
+
+function intersects(a, b, gap = 0) {
+  return a.x < b.x + b.w + gap && a.x + a.w + gap > b.x && a.y < b.y + b.h + gap && a.y + a.h + gap > b.y;
+}
+
+function measureBlock(ctx, entry, names, frame, shelf = false) {
+  const dialogue = entry.kind === "dialogue";
+  const inset = dialogue ? 17 : 12;
+  const font = dialogue ? dialogueFont : captionFont;
+  const fraction = entry.lettering?.width === "wide" ? .87 : entry.lettering?.width === "narrow" ? .63 : .76;
+  const available = Math.floor(frame.width * (shelf ? 1 : fraction)) - 24;
+  ctx.font = font;
+  const natural = ctx.measureText(entry.text).width;
+  ctx.font = speakerFont;
+  const name = dialogue ? names.get(entry.speaker) ?? "对白" : "";
+  const w = Math.ceil(Math.min(available, Math.max(96, Math.max(natural, ctx.measureText(name).width) + 2 * inset + 2)));
+  const label = name ? wrap(ctx, name, w - inset * 2, speakerFont) : [];
+  const lines = wrap(ctx, entry.text, w - inset * 2, font);
+  const h = 20 + label.length * 27 + lines.length * 34;
+  return { dialogue, inset, label, lines, font, w, h };
+}
+
+function tailFor(block, target, protectedZones) {
+  if (!block.dialogue || !target) return null;
+  const { x, y, w, h } = block;
+  const candidates = [
+    [clamp(target.x, x + 24, x + w - 24), y, 8, 0],
+    [clamp(target.x, x + 24, x + w - 24), y + h, 8, 0],
+    [x, clamp(target.y, y + 12, y + h - 12), 0, 8],
+    [x + w, clamp(target.y, y + 12, y + h - 12), 0, 8],
+  ];
+  candidates.sort((a, b) => Math.hypot(target.x - a[0], target.y - a[1]) - Math.hypot(target.x - b[0], target.y - b[1]));
+  for (const [sx, sy, bx, by] of candidates) {
+    const dx = target.x - sx;
+    const dy = target.y - sy;
+    const distance = Math.hypot(dx, dy);
+    if (distance <= 42 || (bx && ((sy === y) !== (dy < 0))) || (by && ((sx === x) !== (dx < 0)))) continue;
+    const length = Math.min(45, distance - 42);
+    const ex = sx + dx * length / distance;
+    const ey = sy + dy * length / distance;
+    const bounds = { x: Math.min(sx - bx, ex), y: Math.min(sy - by, ey), w: Math.abs(ex - sx) + 2 * bx, h: Math.abs(ey - sy) + 2 * by };
+    if (!protectedZones.some((zone) => intersects(bounds, zone, 2))) return [sx, sy, bx, by, ex, ey, bounds];
   }
-  return rows;
+  return null;
 }
 
-function layoutPanel(ctx, panel, names, x, y, width) {
-  const artHeight = panel.layout === "wide" ? 458 : width;
-  let next = y + artHeight + 13;
-  const blocks = panel.text.map((item, index) => {
-    const dialogue = item.kind === "dialogue";
-    const inset = dialogue ? 26 : 13;
-    const left = x + (dialogue && index % 2 ? 21 : 13);
-    const w = width - (dialogue ? 34 : 26);
-    const label = dialogue ? wrap(ctx, names.get(item.speaker) ?? "对白", w - inset * 2, speakerFont) : [];
-    const lines = wrap(ctx, item.text, w - inset * 2, dialogue ? dialogueFont : captionFont);
-    const h = 22 + label.length * 30 + lines.length * 35;
-    const block = { dialogue, right: index % 2 !== 0, x: left, y: next, w, h, inset, label, lines };
-    next += h + (dialogue ? 19 : 12);
-    return block;
-  });
-  return { panel, x, y, width, artHeight, blocks, height: Math.max(artHeight + 13, next - y) };
+function layoutPanel(ctx, panel, frame, names, warnings) {
+  const { x, y, width, h } = frame;
+  const lettering = panel.lettering ?? {};
+  const points = new Map(panel.positions.map((p) => {
+    const anchor = lettering.anchors?.[p.id] ?? p;
+    return [p.id, { x: x + width * anchor.x / 100, y: y + h * anchor.y / 100 }];
+  }));
+  const protectedZones = [...points.values()].map((point) => ({ x: point.x - 32, y: point.y - 36, w: 64, h: 72 }));
+  const action = lettering.action;
+  if (action?.width && action.height) {
+    protectedZones.push({ x: x + width * action.x / 100, y: y + h * action.y / 100,
+      w: width * action.width / 100, h: h * action.height / 100 });
+  }
+  const placed = [];
+  let shelfY = y + h + 14;
+  let warning = false;
+  for (const entry of panel.text) {
+    const area = entry.lettering?.placement ?? "auto";
+    const block = measureBlock(ctx, entry, names, frame);
+    const target = points.get(entry.speaker);
+    const left = x + 12;
+    const right = x + width - block.w - 12;
+    const mid = (left + right) / 2;
+    const top = y + 12;
+    const bottom = y + h - block.h - 12;
+    const previous = placed.at(-1);
+    const after = previous ? previous.y + previous.h + 14 : top;
+    const occupied = [...protectedZones, ...placed.flatMap((item) => item.tail ? [item, item.tail[6]] : [item])];
+    const corners = { tl: [left, top], tr: [right, top], bl: [left, bottom], br: [right, bottom] };
+    const candidates = area === "auto" ? [...new Set([top, Math.max(top, after), y + h * .19, y + h * .43, bottom])]
+      .sort((a, b) => a - b).flatMap((at) => (target?.x > x + width / 2 ? [right, mid, left] : [left, mid, right]).map((side) => [side, at])) :
+      corners[area] ? [corners[area]] : [];
+    let usable = false;
+    for (const [bx, by] of candidates) {
+      Object.assign(block, { x: bx, y: by });
+      if (by < after || by > bottom || occupied.some((zone) => intersects(block, zone, 5))) continue;
+      const tail = tailFor(block, target, occupied);
+      if (block.dialogue && (!tail || tail[6].x < x + 2 || tail[6].x + tail[6].w > x + width - 2 ||
+          tail[6].y < y + 2 || tail[6].y + tail[6].h > y + h - 2)) continue;
+      block.tail = tail;
+      placed.push(block);
+      usable = true;
+      break;
+    }
+    if (!usable) {
+      // Safety valve: keep every character legible and in sequence instead of covering the action.
+      warning ||= area !== "shelf";
+      Object.assign(block, measureBlock(ctx, entry, names, frame, true));
+      block.x = target ? clamp(target.x - block.w / 2, left, x + width - block.w - 12) : left;
+      block.y = shelfY + (block.dialogue && target ? 13 : 0);
+      if (block.dialogue && target) {
+        const base = clamp(target.x, block.x + 22, block.x + block.w - 22);
+        block.tail = [base, block.y, 8, 0, base + clamp(target.x - base, -12, 12), block.y - 11];
+      }
+      shelfY = block.y + block.h + 12;
+      placed.push(block);
+    }
+  }
+  if (warning) warnings.push(`第 ${panel.id} 格：画内文字位置不足或与保护区/读序冲突，已完整移至格底。可缩句、移动框位、调整框宽或选「格底文字区」。`);
+  return { ...frame, panel, points, blocks: placed, height: shelfY === y + h + 14 ? h : shelfY - y };
 }
 
-function drawBlock(ctx, { dialogue, right, x, y, w, h, inset, label, lines }) {
+function drawBlock(ctx, { dialogue, x, y, w, h, inset, label, lines, font, tail }) {
   ctx.beginPath();
-  if (dialogue && typeof ctx.roundRect === "function") ctx.roundRect(x, y, w, h, 17);
+  if (dialogue && typeof ctx.roundRect === "function") ctx.roundRect(x, y, w, h, 15);
   else ctx.rect(x, y, w, h);
-  ctx.fillStyle = dialogue ? "#fffcf5" : "#f2dfbd";
-  ctx.fill();
-  ctx.strokeStyle = dialogue ? "#423228" : "#ab8b63";
+  ctx.fillStyle = dialogue ? "#fffcf5" : "#f3e4c5";
+  ctx.strokeStyle = dialogue ? "#38271e" : "#6d503b";
   ctx.lineWidth = 2;
+  ctx.fill();
   ctx.stroke();
-  if (dialogue) {
-    const tail = right ? x + w - 35 : x + 35;
-    const direction = right ? 1 : -1;
+  if (tail) {
+    const [sx, sy, bx, by, ex, ey] = tail;
     ctx.beginPath();
-    ctx.moveTo(tail - 9, y + h - 1);
-    ctx.lineTo(tail + direction * 11, y + h + 10);
-    ctx.lineTo(tail + 9, y + h - 1);
+    ctx.moveTo(sx - bx, sy - by);
+    ctx.lineTo(ex, ey);
+    ctx.lineTo(sx + bx, sy + by);
     ctx.fill();
     ctx.stroke();
   }
-  let top = y + 11;
-  ctx.textAlign = "left";
+  let top = y + 10;
   ctx.font = speakerFont;
-  ctx.fillStyle = "#922c2e";
+  ctx.fillStyle = "#8a272a";
   for (const line of label) {
-    ctx.fillText(line, x + inset, top, w - inset * 2);
-    top += 30;
+    ctx.fillText(line, x + inset, top);
+    top += 27;
   }
-  ctx.font = dialogue ? dialogueFont : captionFont;
+  ctx.font = font;
   ctx.fillStyle = "#291e17";
   for (const line of lines) {
-    ctx.fillText(line, x + inset, top, w - inset * 2);
-    top += 35;
+    ctx.fillText(line, x + inset, top);
+    top += 34;
   }
 }
 
-function drawArt(ctx, panel, x, y, width, height, placeholder) {
-  ctx.fillStyle = "#f0e1ce";
-  ctx.fillRect(x, y, width, height);
+function drawArt(ctx, { panel, x, y, width, h, points }, placeholder) {
+  ctx.fillStyle = "#ede2d1";
+  ctx.fillRect(x, y, width, h);
   if (panel.bitmap) {
     const { bitmap } = panel;
-    const scale = Math.min(bitmap.width / width, bitmap.height / height);
+    const scale = Math.min(bitmap.width / width, bitmap.height / h);
     const sw = width * scale;
-    const sh = height * scale;
-    ctx.drawImage(bitmap, (bitmap.width - sw) / 2, (bitmap.height - sh) / 2, sw, sh, x, y, width, height);
-  } else {
-    ctx.save();
-    ctx.beginPath();
-    ctx.rect(x, y, width, height);
-    ctx.clip();
-    ctx.strokeStyle = "#e5d1bb";
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    for (let offset = -height; offset < width; offset += 21) {
-      ctx.moveTo(x + offset, y + height);
-      ctx.lineTo(x + offset + height, y);
-    }
-    ctx.stroke();
-    ctx.fillStyle = "#f9edda";
-    ctx.fillRect(x + width / 2 - 126, y + height / 2 - 52, 252, 104);
-    ctx.fillStyle = "#69483c";
-    ctx.textAlign = "center";
-    ctx.font = `bold 34px ${fontFamily}`;
-    ctx.fillText(`第 ${panel.id} 格`, x + width / 2, y + height / 2 - 42);
-    ctx.font = `23px ${fontFamily}`;
-    ctx.fillText(placeholder(panel), x + width / 2, y + height / 2 + 11, 232);
-    ctx.restore();
+    const sh = h * scale;
+    ctx.drawImage(bitmap, (bitmap.width - sw) / 2, (bitmap.height - sh) / 2, sw, sh, x, y, width, h);
+    return;
   }
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(x, y, width, h);
+  ctx.clip();
+  ctx.strokeStyle = "#ded0bc";
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  for (let offset = -h; offset < width; offset += 24) {
+    ctx.moveTo(x + offset, y + h);
+    ctx.lineTo(x + offset + h, y);
+  }
+  ctx.stroke();
+  ctx.textAlign = "center";
+  ctx.font = `bold 20px ${FONT}`;
+  for (const [id, point] of points) {
+    ctx.fillStyle = "#775443";
+    ctx.beginPath();
+    ctx.arc(point.x, point.y, 20, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = "#fff6e7";
+    ctx.fillText(id, point.x, point.y - 12);
+  }
+  if (!points.size) {
+    ctx.fillStyle = "#755441";
+    ctx.fillText(placeholder(panel), x + width / 2, y + h / 2);
+  }
+  ctx.restore();
 }
 
-export function drawComic(canvas, plan, names, panels, placeholder) {
+export function drawComic(canvas, plan, names, panels, placeholder, isDraft = panels.some((panel) => !panel.bitmap)) {
   const ctx = canvas.getContext("2d", { alpha: false });
-  if (!ctx) throw new ComicError("浏览器无法创建漫画画布。仍可展开并阅读分镜文字稿。");
-  const title = wrap(ctx, plan.title, PAGE_WIDTH, `bold 48px ${fontFamily}`);
-  let y = 60 + title.length * 60;
+  if (!ctx) throw new ComicError("浏览器无法创建漫画画布。仍可阅读分镜文字稿。");
+  const title = wrap(ctx, plan.title, PAGE_WIDTH, titleFont);
+  let y = 63 + title.length * 54;
   const layout = [];
-  for (const row of panelRows(panels)) {
-    const cards = row.map((panel, index) => {
-      const width = panel.layout === "wide" ? PAGE_WIDTH : REGULAR_WIDTH;
-      const x = row.length === 1 ? (WIDTH - width) / 2 : MARGIN + index * (width + GUTTER);
-      return layoutPanel(ctx, panel, names, x, y, width);
-    });
+  const warnings = [];
+  for (const row of rowsFor(panels.length)) {
+    const cards = row.map((frame) => layoutPanel(ctx, panels[frame.index], { ...frame, y }, names, warnings));
     const height = Math.max(...cards.map((card) => card.height));
-    layout.push({ cards, height });
-    y += height + GUTTER;
+    layout.push(...cards);
+    y += height + GAP;
   }
-  const height = y + 32;
-  const width = Math.floor(WIDTH * Math.min(1, MAX_HEIGHT / height));
-  const scale = width / WIDTH;
-  const pixelHeight = Math.ceil(height * scale);
-  if (scale < 2 / 3 || pixelHeight > MAX_HEIGHT) throw new ComicError("排版后的整页无法在画布尺寸限制内清晰显示；不会下载截断的 PNG。仍可阅读分镜文字稿。");
-  if (canvas.width !== width) canvas.width = width;
-  if (canvas.height !== pixelHeight) canvas.height = pixelHeight;
-  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  const height = y + 34;
+  if (height > MAX_HEIGHT) throw new ComicError("校样文字太长，无法清晰导出；请缩短分镜文字。没有剪掉任何字。");
+  if (canvas.width !== WIDTH) canvas.width = WIDTH;
+  if (canvas.height !== height) canvas.height = height;
   ctx.imageSmoothingQuality = "high";
   ctx.textBaseline = "top";
   ctx.textAlign = "left";
   ctx.fillStyle = "#fff7e8";
-  ctx.fillRect(0, 0, width, pixelHeight);
-  ctx.scale(scale, scale);
+  ctx.fillRect(0, 0, WIDTH, height);
   ctx.fillStyle = "#922c2e";
-  ctx.font = `bold 19px ${fontFamily}`;
-  ctx.fillText("分镜工坊  /  故事校样", MARGIN, 17);
+  ctx.font = `bold 21px ${FONT}`;
+  ctx.fillText(isDraft || warnings.length ? "分镜工坊  /  草稿 · 校样" : "分镜工坊  /  完成页", MARGIN, 17);
   ctx.fillStyle = "#251a12";
-  ctx.font = `bold 48px ${fontFamily}`;
-  title.forEach((line, index) => ctx.fillText(line, MARGIN, 48 + index * 60, PAGE_WIDTH));
-  for (const row of layout) {
-    for (const { panel, x, y: top, width, artHeight, blocks } of row.cards) {
-      ctx.fillStyle = "#f9edda";
-      ctx.fillRect(x, top, width, row.height);
-      drawArt(ctx, panel, x, top, width, artHeight, placeholder);
-      ctx.strokeStyle = "#39291e";
-      ctx.lineWidth = 2;
-      ctx.strokeRect(x, top, width, row.height);
-      ctx.strokeRect(x, top, width, artHeight);
-      for (const block of blocks) drawBlock(ctx, block);
+  ctx.font = titleFont;
+  title.forEach((line, index) => ctx.fillText(line, MARGIN, 47 + index * 54));
+  for (const card of layout) {
+    const { x, y: top, width, height: cardHeight, h, blocks, panel } = card;
+    ctx.fillStyle = "#f9edda";
+    ctx.fillRect(x, top, width, cardHeight);
+    drawArt(ctx, card, placeholder);
+    ctx.strokeStyle = "#39291e";
+    ctx.lineWidth = 2;
+    ctx.strokeRect(x + 1, top + 1, width - 2, cardHeight - 2);
+    if (cardHeight > h) ctx.strokeRect(x + 1, top + h, width - 2, 1);
+    if (!panel.bitmap) {
+      const label = `${panel.id} · ${placeholder(panel)}`;
+      ctx.font = `bold 18px ${FONT}`;
+      ctx.fillStyle = "#633e31";
+      ctx.fillRect(x + 7, top + h - 31, ctx.measureText(label).width + 14, 24);
+      ctx.fillStyle = "#fff6e7";
+      ctx.fillText(label, x + 14, top + h - 30);
     }
+    for (const block of blocks) drawBlock(ctx, block);
   }
   ctx.fillStyle = "#6e5344";
-  ctx.font = `20px ${fontFamily}`;
-  ctx.fillText(`全页  /  ${panels.length} 格`, MARGIN, y, PAGE_WIDTH);
+  ctx.font = `20px ${FONT}`;
+  ctx.fillText(`读序  /  ${panels.map(({ id }) => id).join(" → ")}`, MARGIN, y);
+  return { warnings, frames: layout.map(({ panel, x, y, width, height }) => ({ id: panel.id, x, y, width, height })) };
 }

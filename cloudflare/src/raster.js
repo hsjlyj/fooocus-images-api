@@ -1,6 +1,7 @@
 import { HttpError } from "./http.js";
 
-export const MAX_RASTER_BYTES = 8 * 1024 * 1024;
+export const MAX_RESULT_BYTES = 16 * 1024 * 1024;
+export const MAX_REFERENCE_BYTES = 8 * 1024 * 1024;
 const MAX_DIMENSION = 8192;
 const MAX_PIXELS = 16 * 1024 * 1024;
 

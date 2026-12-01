@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#111117">
   <title>Cloudflare/OpenAI 兼容生图</title>
   <link rel="stylesheet" href="/static/studio.css">
-  <script src="/static/studio.js" defer></script>
+  <script type="module" src="/static/studio.js"></script>
 </head>
 <body>
   <header class="topbar">
@@ -82,6 +82,55 @@
             </div>
           </div>
 
+          <fieldset id="composition-controls" class="composition-controls field" disabled>
+            <legend>预设与风格（可选）</legend>
+            <div class="field">
+              <label for="preset">Fooocus 预设</label>
+              <div class="preset-row">
+                <div class="select-wrap">
+                  <select id="preset" aria-describedby="preset-hint preset-summary">
+                    <option value="">不使用预设</option>
+                  </select>
+                  <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 7.5 5 5 5-5"/></svg>
+                </div>
+                <button id="clear-preset" class="secondary compact" type="button" disabled>清除预设</button>
+              </div>
+              <p id="preset-hint" class="field-hint">预设只带入兼容尺寸和静态模板；不会切换供应商、模型、LoRA 或采样器，也不提供加速或本地提示扩写。</p>
+              <div id="preset-summary" class="preset-summary" role="status" aria-atomic="true">
+                <p id="preset-intro" class="preset-intro"></p>
+                <p id="preset-mapping" class="field-hint"></p>
+              </div>
+            </div>
+
+            <details id="style-picker" class="style-picker">
+              <summary>搜索和叠加静态风格 <span id="style-selection-count">未另选</span></summary>
+              <div class="style-picker-content field">
+                <label for="style-search">按中文、英文或介绍搜索</label>
+                <input id="style-search" type="search" autocomplete="off" placeholder="例如 Comic、胶片" aria-describedby="style-hint">
+                <p id="style-hint" class="field-hint">先用预设静态风格，再按勾选顺序叠加，不重复应用。同一首行分别填入各模板，其余提示词行放在最后。</p>
+                <p id="style-matches" class="field-hint" role="status"></p>
+                <div id="style-options" class="style-options" role="group" aria-label="可选静态风格" tabindex="0"></div>
+              </div>
+            </details>
+            <div id="selected-style-actions" class="selected-style-actions" hidden>
+              <ol id="selected-styles" class="selected-styles" aria-label="另选风格，按应用顺序排列"></ol>
+              <button id="clear-styles" class="secondary compact" type="button" disabled>清除另选风格</button>
+            </div>
+
+            <label for="include-negative" class="negative-choice">
+              <input id="include-negative" type="checkbox" aria-describedby="negative-hint">
+              将所选负向模板写成「避免事项」
+            </label>
+            <p id="negative-hint" class="field-hint">默认不发送负向内容。开启后，所选风格及预设的原文会追加到提示词（含原始符号），不是独立负向参数，也不保证上游识别权重语法。仅有负向模板的风格在关闭时不改变提示词。</p>
+
+            <!-- Fooocus ae05379: presets/, sdxl_styles/, modules/sdxl_styles.py, modules/async_worker.py, LICENSE. -->
+            <details class="studio-sources">
+              <summary>来源与映射范围</summary>
+              <p class="field-hint">原始资料：Fooocus 贡献者，<code>ae05379</code>。附 <a href="/static/studio-fooocus-license.txt">GNU GPL v3 许可</a>（可依许可再分发，无担保）、<a href="/static/studio-catalog.js">带出处的预设与风格源码</a>和<a href="/static/studio-compose.js">提示词合成源码</a>。</p>
+              <p class="field-hint">收录 8 个预设、277 个静态风格；不含 279 张示例图，也不含动态的 Fooocus V2 和 Random Style。原配置的模型、LoRA、VAE、采样器、步数、性能等本地选项不移植。</p>
+            </details>
+          </fieldset>
+
           <div class="field">
             <label for="size">图像尺寸</label>
             <div class="select-wrap">
@@ -94,7 +143,14 @@
               </select>
               <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 7.5 5 5 5-5"/></svg>
             </div>
-            <p id="size-hint" class="field-hint">支持的尺寸由上游服务和模型决定。不确定时，请使用模型默认尺寸。</p>
+            <p id="size-hint" class="field-hint">未手动指定时跟随预设，否则使用所选尺寸。支持情况由上游服务和模型决定。</p>
+          </div>
+
+          <div class="field request-preview" id="request-preview">
+            <label for="request-prompt">将发送的提示词</label>
+            <textarea id="request-prompt" rows="3" readonly placeholder="输入提示词后显示实际发送的内容" aria-describedby="request-length"></textarea>
+            <p id="request-length" class="field-hint">0 / 4000 字符</p>
+            <p class="field-hint">将发送的尺寸：<output id="request-size" for="size preset">不发送（使用模型默认尺寸）</output></p>
           </div>
 
           <div class="field">

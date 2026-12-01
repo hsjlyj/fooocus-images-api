@@ -126,7 +126,7 @@ export function loadComicProviders(env, workerURL) {
   const key = configuredTextKey(env);
   const root = apiRoot(env.TEXT_MODEL_BASE_URL, workerURL, /\/chat\/completions\/?$/i);
   const model = env.TEXT_MODEL_NAME;
-  const seconds = Number(env.FOOOCUS_TEXT_TIMEOUT ?? 45);
+  const seconds = Number(env.FOOOCUS_TEXT_TIMEOUT ?? 90);
   const secrets = secretsToProtect(env);
   if (!key || !root || typeof model !== "string" || !MODEL.test(model)
       || containsSecret(root, secrets) || containsSecret(model, secrets)

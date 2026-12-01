@@ -2,7 +2,7 @@
 
 这是独立于仓库根目录 Python 版的工作台。从 `cloudflare/` 部署：Worker Static Assets 提供中文网页，Worker 将生图请求转发到**你自己的 OpenAI Images 兼容服务**。不需要 Python、容器、GPU 或 Workers AI；不内置任何模型、服务商或 API 地址。
 
-独立页面 `/comic/` 把一段小说规划成一页漫画：文本模型生成分镜、角色外观和对白，生图模型逐格绘制，浏览器负责排版并导出带字 PNG。两个上游都通过 OpenAI 兼容接口配置。
+首页恢复了原版 Fooocus 预设和静态风格模板中与兼容接口相符的部分。独立页面 `/comic/` 把小说原文（可附前情）规划成可编辑的整页校样；手动确认后才绘图，浏览器负责对白排版并导出 PNG。文本和图像上游分开配置。
 
 ## 本地验证（不调用真实上游）
 
@@ -16,9 +16,20 @@ npm run build
 npm run preview:fixture
 ```
 
-`build` 仅执行 Wrangler dry-run，产物在 `dist/`，不会部署。预览使用 Miniflare/workerd、本地资产及不接通外网的测试上游。在 `http://127.0.0.1:8787` 打开工作台（结束时按 Ctrl+C）。测试用生图令牌为 `local-preview-generation-token-not-a-secret`，管理员令牌为 `local-preview-admin-token-not-a-secret`。返回的 JPEG 明确标记 **LOCAL TEST FIXTURE - NOT AI GENERATED**，它只用于验证路径和预览下载，不代表真实生图。不要在部署中使用这些令牌。
+`build` 仅执行 Wrangler dry-run，产物在 `dist/`，不会部署。预览使用 Miniflare/workerd、本地资产及不接通外网的测试上游。在 `http://127.0.0.1:8787` 打开工作台。测试用生图令牌为 `local-preview-generation-token-not-a-secret`，管理员令牌为 `local-preview-admin-token-not-a-secret`。默认返回的 JPEG 标记了 **LOCAL TEST FIXTURE - NOT AI GENERATED**；所有预览图都是测试素材。不要在部署中使用这些令牌。
 
-漫画自检：从首页点「小说转漫画」，粘贴 [`test/fixtures/comic.mjs`](test/fixtures/comic.mjs) 中的 `NOVEL` 示例，选择「黑白网点漫画」或「法比清线漫画」，填上述测试生图令牌并提交。预览启动了模拟参考图模式：应看到 1 张参考图的生成状态和 4 格漫画，其中第 4 格没有角色，走普通生图和模拟结果域名取图。打开「查看分镜文字稿」，检查分镜顺序、中文对白、旁白和整页 PNG 下载；可在手机宽度重复。测试覆盖提示词与参考图模式、单格重试、限流、篡改凭证、不可用上游与旧接口。仅验证本地流程和参数，不评估真实模型画风或角色一致性。
+首页自检：输入提示词，切换 `sai` 或 `realistic`，再搜索并叠加单独风格。核对「实际发送内容」和尺寸，确认清除选择后原文仍在、请求恢复为普通文生图；提交并下载测试图。
+
+漫画自检：从首页点「小说转漫画」，粘贴 [`test/fixtures/comic.mjs`](test/fixtures/comic.mjs) 的 `NOVEL` 和可选 `PREVIOUS`，选画风，填上述测试令牌。生成分镜后先检查并编辑四格占位校样，再点「确认分镜」。分别点击「绘制参考图」「确认参考图」和「绘制本页待画分格」，其中确认步骤不调用模型。前三格使用模拟单图编辑，第 4 格无人，用普通生图。检查放大读序、浏览器内修改对白、单格重画和 PNG 下载。可使用 `SILENT_NOVEL` 或 `FIVE_PANEL_NOVEL` 验证不同页型，也可加 `--prompt-only` 启动仅提示词的预览。`--audit-flow` 只输出请求类别、字段名、大小及哈希；`--reject-edit-at=4` 模拟第 4 次编辑不受支持（四格示例首次重画有角色的格子）。仅验证本地流程和参数，不评估真实模型画风、剧情理解或角色一致性。
+
+大图自检：改用 `npm run preview:fixture -- --large-results`。首页保留「模型默认尺寸」提交，预览应显示 9 MiB 测试 PNG；漫画重复以上流程，参考图仍是小 JPEG，画格为同一份 9 MiB PNG（走 Base64 和结果 URL 两条路径）。在窄屏与桌面视口都检查画格实际显示及下载的 `comic-page.png`。预览保留生图限流；同一轮可以测一次首页与一次四格漫画（含参考图），下一轮请另启本地预览或等待限流窗口结束。这里的浏览器自检不代表线上手机已完成导出。
+
+## 首页：预设与单独风格
+
+- **预设**：`default`、`anime`、`realistic`、`sai`、`lcm`、`lightning`、`playground_v2.5`、`pony_v6`。带入原版的可用静态风格和对应尺寸；`1152*896` 映射为 `1536x1024`，`896*1152` 映射为 `1024x1536`（保留方向，不保留精确比例），`1024*1024` 映射为 `1024x1024`。手选尺寸优先；无手选尺寸且不选预设时不发送 `size`。
+- **单独风格**：可搜索、组合 277 个原版静态风格。按预设风格在前、手选顺序在后去重；每个正向模板独立代入用户第一条非空行，其余行只追加一次。默认不拼入负向文本；可选把原版负向模板及预设负向内容作为「避免事项」追加到 `prompt`，并非独立负向参数，效果取决于上游。页面保留输入原文，显示实际将发出的 `prompt` 和 `size`；清除预设和风格不删原文。完全不选与原有兼容文生图请求相同。
+- **不切换模型**：所有选择仍发给部署配置的同一上游和模型。`lcm` / `lightning` 不改变网关的推理速度；`playground_v2.5` 只带入方形尺寸。原版扩写 `Fooocus V2`、随机风格、模型/Refiner、LoRA、采样器、步数、CFG、VAE 等本地推理功能不模拟，也不附样图。
+- 静态模板和预设字段来自 Fooocus 源码提交 `ae05379cc97bc4361ec8b4ec90193dab21be763f` 的 `sdxl_styles/*.json` 和 `presets/*.json`。来源记录在 `public/static/studio-catalog.js`，同附 [GPL v3 许可证](public/static/studio-fooocus-license.txt)。
 
 ## 部署到 Cloudflare Workers
 
@@ -40,7 +51,7 @@ npm run preview:fixture
    | `OPENAI_BASE_URL` | 必填，上游 HTTPS API 根地址。 |
    | `OPENAI_IMAGE_MODEL` | 可选，部署默认模型。1–200 个非空白可打印 ASCII 字符；上游需要 `model` 时请设置。直接 API 调用显式传 `model` 时保持调用值。默认模型名可在网页公开显示；不要填凭据。 |
    | `FOOOCUS_IMAGE_RESPONSE_FORMAT` | 可选，影响工作台 `/generate` 和漫画生图。上游支持时可设 `b64_json`；返回 URL 时可设 `url`。未设置就不发送此参数，避免不支持它的上游拒绝请求。 |
-   | `FOOOCUS_RESULT_HOSTS` | 可选，影响工作台 `/generate` 和漫画取图。逗号分隔的可信公网 HTTPS 结果域名，例如 `images.example.com,assets.example.com`；精确匹配，不可用通配符或写协议、路径。上游只返回 URL 时必填；如直接返回 `b64_json`，不需要此项。 |
+   | `FOOOCUS_RESULT_HOSTS` | 可选，影响工作台 `/generate` 和漫画取图。逗号分隔的可信公网 HTTPS 结果域名，例如 `images.example.com,assets.example.com`；精确匹配，不可用通配符或写协议、端口、路径。默认名单为空；即使没设置 `FOOOCUS_IMAGE_RESPONSE_FORMAT`，上游返回 URL 时也须配置名单。不从上游或客户端动态信任主机。 |
    | `FOOOCUS_IMAGE_TIMEOUT` | 可选，默认 `120` 秒，范围 `(0, 600]` 秒。每次生图请求与其结果取图共用此超时，不重试。 |
 
 2. 通过 **Cloudflare Secrets** 配置下面三个值。可用密码管理器生成两条不同的随机令牌（例如各取 32 随机字节并编码成十六进制）。访问令牌只允许 `A–Z`、`a–z`、`0–9`、`_`、`-`，长度 32–256，不得与另一个访问令牌或任何上游 API 密钥相同。
@@ -61,6 +72,13 @@ npm run preview:fixture
 
    部署后按安全策略移除本地明文文件或由密钥管理系统保管。打开 Wrangler 打印的 HTTPS 地址，或配置现有站点的自定义域名。若使用 Cloudflare 的 Git 构建，根目录设为 `cloudflare`；首次部署的三项 Secret 仍必须注入。后续修改 `vars` 后重新部署。不要通过生产日志或浏览器传递任何部署 Secret。
 
+### 重新部署已有站点（含 `comic.zdc.mom`）
+
+1. **核对部署来源和目标。** 使用包含本次修复的提交或对应源码 ZIP，核对目标 Worker 的 `name`、环境（如 `--env`）、自定义域名和限流绑定。通用模板的名称不一定是现有 Worker 的名称；别把修复部署到一个不接收站点流量的新目标。若用 Wrangler 管理自定义域名，按目标配置核对 `routes`，不要用模板覆盖现有域名绑定。若从 GitHub 集成更新，先将修复提交同步到实际部署分支，再选该分支从 `cloudflare` 构建；仍从不含修复的旧 `master` 构建会丢失这些源码修复。此源码包不会自动推送或更新站点。
+2. **保留确切的非敏感配置。** 按生产目标核对下面的变量名与现有值；新站点不要照抄旧站的信任名单。保留 `OPENAI_BASE_URL`、`OPENAI_IMAGE_MODEL`、`FOOOCUS_IMAGE_RESPONSE_FORMAT`、`FOOOCUS_IMAGE_TIMEOUT`、`FOOOCUS_RESULT_HOSTS`；启用漫画还要核对 `TEXT_MODEL_BASE_URL`、`TEXT_MODEL_NAME`、`FOOOCUS_TEXT_TIMEOUT`、`FOOOCUS_COMIC_REFERENCE_MODE`、`FOOOCUS_COMIC_IMAGE_SIZE`。没有设置的可选项可继续留空。若使用 Wrangler 作为配置来源，写入本次目标的 `vars`（命名环境用自己的 `env.<name>.vars`，不继承顶层 `vars`）。Wrangler 默认以部署配置覆盖控制台普通变量，遗漏的控制台变量可能被清除；若由控制台管理未列入文件的变量，可在 Wrangler 顶层设 `"keep_vars": true`，但不要让文件与控制台各维护一个互相冲突的值：部署明确传入的同名 `vars` 仍会应用。参阅 [Wrangler 配置优先级](https://developers.cloudflare.com/workers/wrangler/configuration/#source-of-truth)。
+3. **当前站点的必要配置。** `comic.zdc.mom` 至少需要在有效的 `FOOOCUS_RESULT_HOSTS` 中显式保留 `api.image2pro.top`，例如 `"FOOOCUS_RESULT_HOSTS": "api.image2pro.top"`；只保留另行确认过的其他精确主机。漫画分镜使用 `"FOOOCUS_TEXT_TIMEOUT": "90"`，也可以移除旧覆盖后使用 90 秒应用默认值。若有效环境仍显式设置 `45`，应用仍在 45 秒截止；改源码默认值不会覆盖那项部署配置。这些都是普通变量，不是 Secret。
+4. **保留 Secrets，不导出值。** 在相同目标 Worker/环境保留 `OPENAI_API_KEY`、`FOOOCUS_GENERATION_TOKEN`、`FOOOCUS_ADMIN_TOKEN`，漫画还需要 `TEXT_MODEL_API_KEY`。普通 Wrangler 部署默认保留该目标的 Secrets；切换目标不会自动带过去。新建目标或确需补充/轮换时从授权的 Secret 管理渠道注入，不能把值写入 `vars`、源码包、提交或日志。采用 `secrets.required` 管理漫画专用部署时可把 `TEXT_MODEL_API_KEY` 也加入该环境的必需清单；通用配置保留漫画可选。
+
 ### 可选：启用 `/comic/`
 
 在现有 `vars` 内另设 `TEXT_MODEL_BASE_URL`（例如 `https://text.example.com/custom/v1`）和 `TEXT_MODEL_NAME`，并把 **`TEXT_MODEL_API_KEY`** 作为 Cloudflare Secret 注入。不要把这个密钥填入页面；漫画与工作台共用 `FOOOCUS_GENERATION_TOKEN`。不配文本模型时漫画页会提示未启用，工作台和兼容 API 不受影响。
@@ -70,18 +88,19 @@ npm run preview:fixture
 | `TEXT_MODEL_BASE_URL` | 漫画必填。可信公网 HTTPS API 根地址，Worker 只追加 `/chat/completions`，不改动 `/v1` 或网关前缀；不接受完整端点、重定向或 URL 凭据。 |
 | `TEXT_MODEL_NAME` | 漫画必填。支持非流式 Chat Completions 和结构化 JSON 文本输出的模型名。发送 `model` 与 `messages`，读取单条 `choices[0].message.content`；不要求服务商实现专用 JSON 模式。 |
 | `TEXT_MODEL_API_KEY` | 漫画必填，**Secret**。只发给配置的文本模型端点。 |
-| `FOOOCUS_TEXT_TIMEOUT` | 可选，默认 `45` 秒，范围 `(0, 120]` 秒。 |
-| `FOOOCUS_COMIC_REFERENCE_MODE` | `off`（默认）只用提示词；`edits` 先生成角色参考图，再用它为有角色的分镜调用编辑接口。 |
+| `FOOOCUS_TEXT_TIMEOUT` | 可选，默认 `90` 秒，范围 `(0, 120]` 秒。有效部署值优先于应用默认值。分镜超时返回 `504`，不自动重试；超时本身不是密钥错误的证据。 |
+| `FOOOCUS_COMIC_REFERENCE_MODE` | `off`（默认）只用提示词；确认网关和指定模型支持单图编辑时设 `edits`。启用后仍需用户明确绘制并确认角色参考图。 |
 | `FOOOCUS_COMIC_IMAGE_SIZE` | 可选，只影响漫画。支持 `1024x1024`、`1536x1024`、`1024x1536`；未设置则不发送 `size`，由模型决定。 |
 
 漫画生图继续使用 `OPENAI_BASE_URL`、`OPENAI_API_KEY`、`OPENAI_IMAGE_MODEL` 和上面的图像格式、域名、超时设置。`edits` 模式要求同一服务和模型同时支持 `/images/generations` 和 `/images/edits`：后者为 `multipart/form-data`，包含一个 `image` 文件、`prompt`、`n=1` 及已配置的 `model`、`size`、`response_format`。只支持 `image[]`、文件 ID 或 JSON URL 等其他上传约定的网关不直接兼容；请用 `off` 或更换上游。参考图或编辑失败不会静默切换模式。仅有场景、没有角色的分镜仍走普通生图。
 
 ### 漫画工作流和边界
 
-- `/comic/` 输入 20–1800 个 Unicode 字符（包括标点），每页 3–5 格，最多 6 位角色。文本模型建立固定角色档案，安排宽格或并排常规格，每格最多 3 条对白或旁白。浏览器把字排在对应画格下方，提供分镜文字稿；不依赖生图模型正确书写中文。可下载完整 PNG，也可下载含占位的未完成校样。
-- 每次请求只规划一页、绘制一张角色参考图或绘制一格。当前页面串行发出请求；一次完整流程至多 1 次文本规划 + 5 次分格生图，参考图模式有角色时额外 1 次生图。失败只手动重试，已成功的画格仍保留。重试沿用原分镜、画风、角色档案和参考图；分镜凭证有效期两小时，刷新或离开页面后没有草稿恢复。
-- 漫画的写请求需同源标记及生图 Bearer；浏览器不能选择上游、覆盖提示词或上传自己的参考图。上游结果仅接受单张 PNG、JPEG、WebP，单张 ≤ 8 MiB、单边 ≤ 8192 px 且总像素 ≤ 16,777,216；取图不向结果域名发送密钥或转发 URL 给浏览器。页面不把令牌、小说或作品写入浏览器持久存储；Worker 不记录原文，但小说会发给你配置的文本上游，角色与画面描述及必要的参考图会发给生图上游。请确认服务商的数据与费用条款，不提交敏感材料。
-- 固定提示词和参考图可以引导人物一致性，不保证完全一致；模型也可能误读剧情。自验真实效果时先核对上游费用，再在自己的部署上用简短片段生成一页，检查分镜、角色、对白和导出。如上游只支持文生图，保留默认 `off`。
+- `/comic/` 输入 20–1800 个 Unicode 字符（包括标点），可另附最多 1800 字符的前情。每页 3–5 格，最多 6 位角色。分镜列出情节、角色造型和站位、画面、对白/旁白；模型所写对白须由格内角色说出并逐字摘自所给原文。有意的静默格不强塞对白。文本模型仍可能误读剧情或错配说话人，确认前须核对并可直接编辑。
+- **先编稿，后绘图**：先看占位校样，确认修改后的分镜；`edits` 模式有角色时，再手动绘制、预览并确认一张角色参考图，然后单独触发分格绘制。两次确认都是有签名的校验步骤，不请求上游。每个含角色的画格（包括手动重画）使用同一张已确认参考图的原始字节；不能另传任意参考图。参考图只用于引导，不能保证角色不串脸。
+- **排版与导出**：从左到右、从上到下；触摸画格或用「放大」检查。浏览器把旁白框、有说话人标记的气泡与尾巴合成到画面；可调字框位置、宽度、角色标记和保护区。改字和排版不重新调用模型；碰撞或空间不足时保留完整文字并提示落到格底。修改绘图输入则需重新确认分镜，受影响插图及关联的参考图凭证失效。预览和 PNG 共用排版；未画全或仍有排版警告时导出「草稿 · 校样」。
+- **限次与保留**：一次完整流程至多 1 次文本规划、5 次分格生图，启用参考图且有角色时额外 1 次参考图生图。失败只手动重试；分格失败不清掉此前成功的插图，不自动降级。允许在分镜凭证两小时有效期内重新确认和手动重画。离开页面后无草稿恢复。
+- 写请求需要同源标记及生图 Bearer。成品画格单张 ≤ 16 MiB，参考图生成及回传均 ≤ 8 MiB。仅接受 PNG、JPEG、WebP，单边 ≤ 8192 px、总像素 ≤ 16,777,216。取图不向结果域名发送密钥，不将结果 URL 转发给浏览器。不持久化令牌、原文或作品；原文及前情会发给配置的文本上游，角色/画面描述和必要的参考图会发给生图上游。提交前自行核对服务商的数据与费用条款。只支持文生图的上游请保留默认 `off`。
 
 ### 内置画风与参考资料
 
@@ -101,9 +120,11 @@ npm run preview:fixture
 
 - 工作台 `/`：窄屏单列，可折叠管理区；宽屏并排展示创作与结果。工作台的令牌和图像不写入浏览器存储；离开页面时清理。折叠只改变显示，不丢弃未提交的输入；在共享设备上使用后请点「锁定设置」或离开页面。
 - `POST /v1/images/generations`：`Authorization: Bearer <生图访问令牌>` 加 `Content-Type: application/json`。请求上限 64 KiB，必须有非空 `prompt`，其余字段由上游决定（如 `n`、`size`、`quality`、`output_format`）。成功时保留上游的 `data[].url`、`data[].b64_json` 及其他响应字段，JSON 响应上限 24 MiB。**此路径不会去下载结果 URL**；客户端如需打开 URL，应自行信任该域名并注意 URL 可能含短期签名。
-- `POST /generate`：网页表单入口，使用同源请求及标记头 `X-Fooocus-Request: 1`。每次请求 `n: 1`，尺寸可留给上游。若上游同时提供 Base64 和 URL，优先 Base64。否则 Worker 仅从上述列表中的精确 HTTPS 域名取图，不附带任一 Bearer、不跟随跳转、不让浏览器直接访问结果域名。支持 PNG、JPEG 和 WebP；每张尺寸不超过 8192 × 8192 且像素总数不超过 16,777,216；一次最多显示 4 张，所有原始图像合计 ≤ 8 MiB（单张也 ≤ 8 MiB）。
+- `POST /generate`：网页表单入口，使用同源请求及标记头 `X-Fooocus-Request: 1`。每次请求 `n: 1`，尺寸可以留给上游，不改变文件上限。若上游同时提供 Base64 和 URL，优先 Base64。否则 Worker 仅从上述列表中的精确公网 HTTPS 域名取图，不附带任一 Bearer、不跟随跳转、不让浏览器直接访问结果域名。支持 PNG、JPEG 和 WebP；每边 ≤ 8192 px 且总像素 ≤ 16,777,216；一次最多显示 4 张，原始图像合计及单张均 ≤ 16 MiB。Base64/JSON 另有按二进制预算计算的有界读取，不能用编码后字节数替代解码上限。
 - `GET /api/settings`：公开默认模型及工作台的编辑能力。有效管理员 Bearer 才能查看密钥是否已配置，**不是**上游可用性的探针。网页无配置写入口。API 不开放跨源浏览器调用；需要调用时走同源或从服务端调用。
 - 工作台和兼容 API 仅支持同步文生图，不支持流式/分片预览；`/v1/images/edits` 不开放。漫画的可选编辑仅在其受限流程内使用。上游错误转为稳定的安全提示，不回传原始错误体。`401` 检查访问令牌，`503` 检查部署配置，`429` 检查 Worker 限流或上游额度，`502/504` 检查上游路径、鉴权、输出格式、结果域名和超时。
+- `/generate` 错误 JSON 包含安全提示 `error` 和固定错误码 `code`；漫画仍为 `error.{message,type,param,code}`。`upstream_unavailable` / `upstream_timeout` 是生图 API 阶段出错；`image_download_failed` / `image_download_timeout` 是已取得允许的链接后取图失败（含下载不跟随的跳转）或超时。`untrusted_image_url` 表示链接未通过取图规则，`invalid_upstream_response` 表示没有可用的同步结果（只返回任务编号的 `202` 不是图片），`invalid_upstream_image` 表示返回的内容不是有效图像。页面显示安全摘要、HTTP 状态和请求编号；请求编号优先使用有效的 Cloudflare `Cf-Ray`（可按 Ray ID 查询边缘记录），否则显示 Worker 生成的 `X-Fooocus-Request-Id`。尚未收到响应的网络错误没有 HTTP 状态或编号。反馈时仅记录接口路径、时间、状态、错误码和编号，不分享原错误体、提示词、小说、签名链接、Base64 或凭据。
+  Cloudflare 日志中的 `499` 表示客户端连接先断开，不说明是取消、离开页面还是网络中断，也不等同于上游失败。不要因此自动重试可能已经计费的请求。
 
 ### 部署后：自己验证一次真实生图
 

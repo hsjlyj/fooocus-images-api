@@ -7,8 +7,8 @@ const STYLES = [
     prompt: "Black ink linework on white paper, black-and-white only, fine screentone dots of varied density, expressive close-ups with crisp silhouettes",
   },
   {
-    id: "color-scroll", name: "竖屏彩色条漫", description: "数字全彩与轻柔阴影，疏朗构图，分镜优先纵向叠排。",
-    prompt: "Full-color digital comics, soft cel shading, clear focal silhouettes and generous breathing space; favor full-width panels paced for vertical reading",
+    id: "color-scroll", name: "竖屏彩色条漫", description: "数字全彩与轻柔阴影，突出清晰剪影和疏朗留白。",
+    prompt: "Full-color digital comics, soft cel shading, clear focal silhouettes and generous breathing space; use the individual shot framing specified in the storyboard",
   },
   {
     id: "clear-line", name: "法比清线漫画", description: "匀细的清楚轮廓，整块平涂上色，避免排线和明显投影。",

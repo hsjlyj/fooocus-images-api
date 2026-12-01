@@ -78,20 +78,26 @@ function settings(request, env, url) {
   return json({ ...publicState, mode: "compatible", source: "env", base_url: null, has_api_key: !!configuredKey(env) });
 }
 
+// For same-origin UI diagnostics only. Never echo caller-supplied headers or change the compatible JSON contract.
+function withRequestId(response) {
+  response.headers.set("X-Fooocus-Request-Id", crypto.randomUUID());
+  return response;
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
     const { pathname } = url;
+    const studio = pathname === "/generate";
     const api = pathname === "/v1" || pathname.startsWith("/v1/");
     const comic = pathname.startsWith("/api/comic/");
     try {
       if (pathname === "/api/settings") return settings(request, env, url);
-      if (comic) return await handleComic(request, env, url);
+      if (comic) return withRequestId(await handleComic(request, env, url));
       if (!["/generate", "/v1/images/generations", "/v1/images/edits"].includes(pathname)) {
         throw new HttpError(404, "找不到此接口。", "not_found");
       }
       if (request.method !== "POST") throw methodNotAllowed("POST");
-      const studio = pathname === "/generate";
       requireOrigin(request, url, studio);
       requireRole(request, env, "generation");
       if (pathname === "/v1/images/edits") {
@@ -103,10 +109,12 @@ export default {
       const addModel = provider.model && !Object.hasOwn(fields, "model");
       if (addModel) fields.model = provider.model;
       if (studio && provider.responseFormat) fields.response_format = provider.responseFormat;
-      return await requestImages(studio || addModel ? JSON.stringify(fields) : raw, provider,
+      const response = await requestImages(studio || addModel ? JSON.stringify(fields) : raw, provider,
         { studio, workerHost: url.hostname, secrets: secretsToProtect(env) });
+      return studio ? withRequestId(response) : response;
     } catch (error) {
-      return errorResponse(error, api || comic);
+      const response = errorResponse(error, studio ? "studio" : api || comic ? "openai" : "plain");
+      return studio || comic ? withRequestId(response) : response;
     }
   },
 };

@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import { FormData, Response } from "miniflare";
+import { largePNG } from "./fixtures/large-image.mjs";
+import { presets, styles } from "../public/static/studio-catalog.js";
+import { presetCopy, styleCopy } from "../public/static/studio-catalog-zh.js";
+import { composeRequest } from "../public/static/studio-compose.js";
 import {
   ADMIN_TOKEN, BASE64, CDN_URL, createFixture, GENERATION_LIMIT, GENERATION_TOKEN,
   JPEG, MODEL, PROVIDER_KEY, PROVIDER_URL,
@@ -14,6 +19,9 @@ const EDITS = "/v1/images/edits";
 const bearer = (token) => ({ Authorization: `Bearer ${token}` });
 const marker = { Origin: ORIGIN, "Sec-Fetch-Site": "same-origin", "X-Fooocus-Request": "1" };
 const prompt = "A violet paper landscape";
+const MiB = 1024 * 1024;
+const CDN_HOST = new URL(CDN_URL).hostname;
+const REQUEST_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 function fixture(t, options) {
   // A fresh runtime and a transient RateLimit store for each test.
@@ -48,10 +56,14 @@ function securityHeaders(response) {
   assert.equal(response.headers.has("access-control-allow-origin"), false);
 }
 
-async function expectError(response, status, code, type) {
+async function readError(response, status) {
   assert.equal(response.status, status);
   assert.equal(response.headers.get("cache-control"), "no-store");
-  const { error } = await response.json();
+  return response.json();
+}
+
+async function expectError(response, status, code, type) {
+  const { error } = await readError(response, status);
   if (code) {
     assert.equal(error.code, code);
     assert.equal(typeof error.message, "string");
@@ -62,20 +74,30 @@ async function expectError(response, status, code, type) {
   return error;
 }
 
+async function expectStudioError(response, code, ...extra) {
+  assert.equal(response.headers.has("location"), false);
+  assert.match(response.headers.get("x-fooocus-request-id"), REQUEST_ID);
+  const payload = await readError(response, code.endsWith("_timeout") ? 504 : 502);
+  assert.equal(payload.code, code);
+  assert.equal(typeof payload.error, "string");
+  expectRedacted(JSON.stringify(payload), CDN_URL, PROVIDER_URL, "data:image/", ...extra);
+}
+
 function expectRedacted(text, ...extra) {
   for (const value of [PROVIDER_KEY, GENERATION_TOKEN, ADMIN_TOKEN, ...extra]) {
     assert.equal(text.includes(value), false, "response must not include raw sensitive details");
   }
 }
 
-async function expectFixtureImage(response) {
+async function expectStudioImage(response, expected = JPEG, type = "image/jpeg") {
   assert.equal(response.status, 200);
   assert.equal(response.headers.get("cache-control"), "no-store");
+  assert.match(response.headers.get("x-fooocus-request-id"), REQUEST_ID);
   const { images } = await response.json();
   assert.equal(images.length, 1);
-  const prefix = "data:image/jpeg;base64,";
-  assert.equal(images[0].data_url.startsWith(prefix), true);
-  assert.equal(Buffer.from(images[0].data_url.slice(prefix.length), "base64").equals(JPEG), true);
+  const prefix = `data:${type};base64,`;
+  assert.ok(images[0].data_url.startsWith(prefix));
+  assert.ok(Buffer.from(images[0].data_url.slice(prefix.length), "base64").equals(expected));
 }
 
 test("public workerd assets and API routes keep their own security headers", async (t) => {
@@ -93,7 +115,10 @@ test("public workerd assets and API routes keep their own security headers", asy
   assert.match(page, /<script[^>]+src="\/static\/studio\.js"/);
   assert.match(page, /<link[^>]+href="\/static\/studio\.css"/);
   expectRedacted(page);
-  for (const [path, type] of [["/static/studio.js", /javascript/], ["/static/studio.css", /^text\/css/]]) {
+  for (const [path, type] of [["/static/studio.js", /javascript/], ["/static/studio.css", /^text\/css/],
+    ["/static/studio-catalog.js", /javascript/], ["/static/studio-compose.js", /javascript/],
+    ["/static/studio-catalog-zh.js", /javascript/],
+    ["/static/studio-fooocus-license.txt", /^text\/plain/]]) {
     const asset = await request(path);
     assert.equal(asset.status, 200);
     assert.match(asset.headers.get("content-type"), type);
@@ -111,6 +136,57 @@ test("public workerd assets and API routes keep their own security headers", asy
   assert.deepEqual(await settings.json(), { model: null, edits_enabled: false });
   await expectError(await request("/v1/unknown", { headers: { "Sec-Fetch-Mode": "navigate" } }), 404, "not_found");
   assert.deepEqual(calls, []);
+});
+
+test("every home-page preset and static style has display-only Simplified Chinese copy", () => {
+  for (const [items, copy] of [[presets, presetCopy], [styles, styleCopy]]) {
+    assert.deepEqual(Object.keys(copy), items.map(({ name }) => name));
+    const descriptions = new Set();
+    for (const [name, entry] of Object.entries(copy)) {
+      assert.equal(entry.length, 2, name);
+      for (const text of entry) assert.match(text, /\p{Script=Han}/u, name);
+      const [, description] = entry;
+      assert.ok(!descriptions.has(description), `duplicate description for ${name}`);
+      descriptions.add(description);
+    }
+  }
+});
+
+test("Fooocus presets apply the original templates and compatible sizes only to studio generation", async (t) => {
+  const { request, calls } = fixture(t, { model: MODEL });
+  assert.equal(styles.length, 277);
+  assert.equal(new Set(styles.map(({ name }) => name)).size, 277);
+  assert.deepEqual(presets.map(({ name }) => name), ["anime", "default", "lcm", "lightning", "playground_v2.5", "pony_v6", "realistic", "sai"]);
+  assert.ok(presets.flatMap(({ default_styles }) => default_styles).every((name) => name === "Fooocus V2" || styles.some((style) => style.name === name)));
+  const input = { prompt: " \n雨夜\n远处亮灯 \n" };
+  const cinematic = "cinematic still 雨夜 . emotional, harmonious, vignette, highly detailed, high budget, bokeh, cinemascope, moody, epic, gorgeous, film grain, grainy";
+  const lineArt = "line art drawing 雨夜 . professional, sleek, modern, minimalist, graphic, line art, vector graphics";
+  const combo = `${cinematic}\nscore_9, score_8_up, score_7_up, 雨夜\n${lineArt}\n远处亮灯`;
+  for (const [options, result] of [
+    [{}, { prompt: "雨夜\n远处亮灯", size: "" }],
+    [{ preset: "sai" }, { prompt: `${cinematic}\n远处亮灯`, size: "1536x1024" }],
+    [{ preset: "sai", styles: ["Fooocus Pony", "SAI Line Art", "Fooocus Cinematic", "Fooocus Pony"] }, { prompt: combo, size: "1536x1024" }],
+    [{ preset: "playground_v2.5", size: "auto" }, { prompt: "雨夜\n远处亮灯", size: "auto" }],
+  ]) {
+    const fields = composeRequest({ ...input, ...options });
+    assert.deepEqual(fields, result);
+    await expectStudioImage(await request(GENERATE, studio(new URLSearchParams(fields))));
+    const { body } = calls.at(-1);
+    assert.deepEqual(JSON.parse(body), { n: 1, model: MODEL, prompt: result.prompt, ...(result.size && { size: result.size }) });
+  }
+  const negativeOnly = { ...input, styles: ["Fooocus Semi Realistic"] };
+  assert.deepEqual(composeRequest(negativeOnly), composeRequest(input));
+  const avoid = composeRequest({ ...negativeOnly, preset: "realistic", includeNegative: true });
+  assert.equal(avoid.size, "1024x1536");
+  assert.match(avoid.prompt, /photograph 雨夜[\s\S]*远处亮灯\n\n避免事项：\n/);
+  assert.match(avoid.prompt, /unrealistic, saturated, high contrast/);
+  await expectStudioImage(await request(GENERATE, studio(new URLSearchParams(avoid))));
+  assert.deepEqual(JSON.parse(calls.at(-1).body), { n: 1, model: MODEL, ...avoid });
+  const compatFields = { prompt: input.prompt, model: "caller-pinned", size: "1280x720", output_format: "webp" };
+  const compat = await request(API, api(compatFields));
+  assert.equal(compat.status, 200);
+  assert.deepEqual(JSON.parse(calls.at(-1).body), compatFields);
+  assert.equal((await compat.json()).data[0].b64_json, BASE64);
 });
 
 test("generation and admin tokens are separate; admin settings are read-only", async (t) => {
@@ -176,6 +252,7 @@ test("raw URL and Base64 responses pass through verbatim with no CDN fetch or de
     }));
     assert.equal(response.status, 200);
     assert.equal(response.headers.get("cache-control"), "no-store");
+    assert.equal(response.headers.has("x-fooocus-request-id"), false);
     securityHeaders(response);
     assert.equal(await response.text() === expected, true, "raw response bytes should be preserved");
   }
@@ -199,7 +276,7 @@ test("configured default model is added only when absent, including in studio ge
     assert.equal(response.status, 200);
     await response.arrayBuffer();
   }
-  await expectFixtureImage(await request(GENERATE, studio()));
+  await expectStudioImage(await request(GENERATE, studio()));
   assert.deepEqual(calls.map(({ body }) => JSON.parse(body)), [
     { prompt, size: "1024x1024", model: MODEL }, { prompt, model: "caller-choice" },
     { prompt, size: "1024x1024", n: 1, model: MODEL },
@@ -207,37 +284,54 @@ test("configured default model is added only when absent, including in studio ge
   assert.deepEqual(calls.map(({ target }) => target), ["provider", "provider", "provider"]);
 });
 
-test("studio resolves only an allowed CDN URL and sends no client or provider credentials", async (t) => {
-  const { request, calls } = fixture(t, { bindings: { FOOOCUS_IMAGE_RESPONSE_FORMAT: "url" } });
+test("Home model-default without size resolves the same URL only with its exact host allowed", async (t) => {
+  let imageURL = CDN_URL;
+  const provider = () => Response.json({ data: [{ url: imageURL }] });
+  const denied = fixture(t, { provider, bindings: { FOOOCUS_RESULT_HOSTS: "" } });
+  await expectStudioError(await denied.request(GENERATE, studio(new URLSearchParams({ prompt }))), "untrusted_image_url");
+  assert.deepEqual(denied.calls.map(({ target }) => target), ["provider"]);
+
+  const png = largePNG();
+  const { request, calls } = fixture(t, {
+    model: MODEL, provider,
+    bindings: { FOOOCUS_RESULT_HOSTS: CDN_HOST, FOOOCUS_IMAGE_RESPONSE_FORMAT: "url" },
+    cdn: () => new Response(png, { headers: { "Content-Type": "image/png" } }),
+  });
   const multipart = new FormData();
   multipart.set("prompt", prompt);
-  await expectFixtureImage(await request(GENERATE, studio(multipart, {
+  await expectStudioImage(await request(GENERATE, studio(multipart, {
     Cookie: `client=${ADMIN_TOKEN}`, Referer: `${ORIGIN}/`, "X-Fixture-Client": GENERATION_TOKEN,
-  })));
+  })), png, "image/png");
   assert.deepEqual(calls.map(({ target }) => target), ["provider", "cdn"]);
-  assert.deepEqual(JSON.parse(calls[0].body), { prompt, n: 1, response_format: "url" });
+  assert.deepEqual(JSON.parse(calls[0].body), { prompt, n: 1, model: MODEL, response_format: "url" });
   const cdn = calls[1];
   assert.equal(cdn.method, "GET");
   assert.equal(cdn.url, CDN_URL);
   assert.equal(cdn.hasAuthorization, false);
   assert.equal(cdn.hasClientHeaders, false);
   assert.equal(cdn.hasCredentialInHeaders, false);
-  assert.match(cdn.accept, /image\/jpeg/);
+  assert.match(cdn.accept, /image\/png/);
+
+  imageURL = CDN_URL.replace(CDN_HOST, `sub.${CDN_HOST}`);
+  await expectStudioError(await request(GENERATE, studio()), "untrusted_image_url", imageURL);
+  assert.deepEqual(calls.map(({ target }) => target), ["provider", "cdn", "provider"]);
 });
 
 test("provider and CDN redirects are not followed; upstream failure details are redacted", async (t) => {
   const redirectTo = "https://not-mocked.example.test/never-follow";
-  const rawError = `untrusted upstream stack details ${PROVIDER_KEY}`;
+  const cdnRedirect = new URL("/never-follow", CDN_URL).href;
+  const rawError = "untrusted upstream stack details";
   const replies = [
     () => new Response(null, { status: 307, headers: { Location: redirectTo } }),
     () => Response.json({ error: { message: rawError } }, { status: 422 }),
     () => Response.json({ data: [{ url: CDN_URL }] }),
     () => Response.json({ data: [{ url: redirectTo }] }),
     () => Response.json({ data: [{ url: CDN_URL }], metadata: { echo: GENERATION_TOKEN } }),
+    () => Response.json({ error: { message: rawError } }, { status: 401 }),
   ];
   const { request, calls } = fixture(t, {
     provider: () => replies.shift()(),
-    cdn: () => new Response(null, { status: 302, headers: { Location: redirectTo } }),
+    cdn: () => new Response(null, { status: 302, headers: { Location: cdnRedirect } }),
   });
   for (const [status, code] of [[502, "upstream_unavailable"], [422, "upstream_rejected_request"]]) {
     const response = await request(API, api());
@@ -245,11 +339,45 @@ test("provider and CDN redirects are not followed; upstream failure details are 
     const error = await expectError(response, status, code);
     expectRedacted(error.message, rawError, redirectTo);
   }
-  await expectError(await request(GENERATE, studio()), 502); // CDN redirect
-  await expectError(await request(GENERATE, studio()), 502); // Host not on allowlist
+  await expectStudioError(await request(GENERATE, studio()), "image_download_failed", cdnRedirect);
+  await expectStudioError(await request(GENERATE, studio()), "untrusted_image_url", redirectTo);
   const echoed = await expectError(await request(API, api()), 502, "invalid_upstream_response");
   expectRedacted(echoed.message);
-  assert.deepEqual(calls.map(({ target }) => target), ["provider", "provider", "provider", "cdn", "provider", "provider"]);
+  await expectStudioError(await request(GENERATE, studio()), "upstream_unavailable", rawError);
+  assert.deepEqual(calls.map(({ target }) => target), ["provider", "provider", "provider", "cdn", "provider", "provider", "provider"]);
+});
+
+test("Home distinguishes generation timeout, download failure, and shared-deadline expiry", async (t) => {
+  const canary = "private upstream failure body";
+  let downloads = 0;
+  const { request, calls } = fixture(t, {
+    bindings: { FOOOCUS_IMAGE_TIMEOUT: "1.2" },
+    provider: async ({ body }) => {
+      if (JSON.parse(body).prompt === "generation deadline") return new Response(canary, { status: 504 });
+      if (downloads === 1) await delay(800);
+      return Response.json({ data: [{ url: CDN_URL }] });
+    },
+    cdn: async () => {
+      if (++downloads === 2) await delay(800); // Neither stage alone exceeds the generation deadline.
+      return new Response(canary, { status: 404 });
+    },
+  });
+  await expectStudioError(await request(GENERATE, studio(new URLSearchParams({ prompt: "generation deadline" }))),
+    "upstream_timeout", canary);
+  assert.deepEqual(calls.map(({ target }) => target), ["provider"]);
+  for (const code of ["image_download_failed", "image_download_timeout"]) {
+    const start = calls.length;
+    await expectStudioError(await request(GENERATE, studio()), code, canary);
+    assert.deepEqual(calls.slice(start).map(({ target }) => target), ["provider", "cdn"]);
+  }
+  for (let used = 3; used < GENERATION_LIMIT; used++) {
+    const response = await request(API, api());
+    assert.equal(response.status, 200);
+    await response.arrayBuffer();
+  }
+  await expectError(await request(API, api()), 429, "rate_limited", "rate_limit_error");
+  assert.equal(calls.filter(({ target }) => target === "provider").length, GENERATION_LIMIT);
+  assert.equal(downloads, 2);
 });
 
 test("rejects bad inputs, streaming, edits, and oversized bodies before egress", async (t) => {
@@ -280,6 +408,18 @@ test("rejects bad inputs, streaming, edits, and oversized bodies before egress",
   assert.deepEqual(calls, []);
 });
 
+test("studio requires synchronous image results even when the upstream returns 2xx", async (t) => {
+  const replies = [
+    () => Response.json({ id: "fixture-task" }, { status: 202 }),
+    () => Response.json({ data: [] }),
+  ];
+  const { request, calls } = fixture(t, { provider: () => replies.shift()() });
+  for (let i = 0; i < 2; i++) {
+    await expectStudioError(await request(GENERATE, studio()), "invalid_upstream_response", "fixture-task");
+  }
+  assert.deepEqual(calls.map(({ target }) => target), ["provider", "provider"]);
+});
+
 test("malformed provider JSON, non-raster images and provider response caps fail safely", async (t) => {
   const { request, calls } = fixture(t, {
     provider: ({ body }) => {
@@ -297,16 +437,47 @@ test("malformed provider JSON, non-raster images and provider response caps fail
         });
         return new Response(stream, { headers: { "Content-Type": "application/json" } });
       }
-      const image = mode === "oversized image" ? "AAAA".repeat(Math.ceil((8 * 1024 * 1024 + 1) / 3)) : "bm90IGFuIGltYWdl";
-      return Response.json({ data: [{ b64_json: image }] });
+      return Response.json({ data: [{ b64_json: "bm90IGFuIGltYWdl" }] });
     },
   });
   await expectError(await request(API, api({ prompt: "bad JSON" })), 502, "invalid_upstream_response");
   await expectError(await request(API, api({ prompt: "oversized response" })), 502, "upstream_response_too_large");
-  for (const mode of ["bad image", "oversized image"]) {
-    await expectError(await request(GENERATE, studio(new URLSearchParams({ prompt: mode }))), 502);
+  for (const [mode, code] of [
+    ["bad image", "invalid_upstream_image"],
+    ["oversized response", "upstream_response_too_large"],
+  ]) {
+    await expectStudioError(await request(GENERATE, studio(new URLSearchParams({ prompt: mode }))), code);
   }
   assert.deepEqual(calls.map(({ target }) => target), Array(4).fill("provider"));
+});
+
+test("Home permits 16 MiB decoded but rejects one more byte and enforces the aggregate bound", async (t) => {
+  let imageBytes = 16 * MiB;
+  let downloads = 0;
+  const { request, calls } = fixture(t, {
+    provider: ({ body }) => {
+      const { prompt: mode } = JSON.parse(body);
+      if (mode === "aggregate") return Response.json({ data: [{ url: CDN_URL }, { url: CDN_URL }] });
+      if (mode === "four" || mode === "five") {
+        return Response.json({ data: Array(mode === "four" ? 4 : 5).fill({ b64_json: BASE64 }) });
+      }
+      const b64_json = largePNG(imageBytes).toString("base64");
+      return Response.json({ data: [{ b64_json }], metadata: "private image metadata" });
+    },
+    cdn: () => new Response(largePNG(++downloads === 1 ? 9 * MiB : 7 * MiB + 1), {
+      headers: { "Content-Type": "image/png" },
+    }),
+  });
+  // These decoded lengths have the same Base64 length, so an encoded size check alone is insufficient.
+  await expectStudioImage(await request(GENERATE, studio()), largePNG(imageBytes), "image/png");
+  imageBytes++;
+  await expectStudioError(await request(GENERATE, studio()), "upstream_image_too_large", "private image metadata", "iVBORw0KGgo");
+  await expectStudioError(await request(GENERATE, studio(new URLSearchParams({ prompt: "aggregate" }))), "upstream_image_too_large");
+  const four = await request(GENERATE, studio(new URLSearchParams({ prompt: "four" })));
+  assert.equal(four.status, 200);
+  assert.deepEqual((await four.json()).images, Array(4).fill({ data_url: `data:image/jpeg;base64,${BASE64}` }));
+  await expectStudioError(await request(GENERATE, studio(new URLSearchParams({ prompt: "five" }))), "upstream_image_too_large");
+  assert.deepEqual(calls.map(({ target }) => target), ["provider", "provider", "provider", "cdn", "cdn", "provider", "provider"]);
 });
 
 test("malformed upstream configuration fails closed", async (t) => {

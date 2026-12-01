@@ -19,11 +19,12 @@ export function json(payload, status = 200, headers = {}) {
   return Response.json(payload, { status, headers: { ...NO_STORE, ...headers } });
 }
 
-export function errorResponse(error, api) {
+export function errorResponse(error, format) {
   const issue = error instanceof HttpError ? error
     : new HttpError(500, "Fooocus 暂时无法处理请求。", "internal_error");
   const { status, message, param, code, headers } = issue;
-  if (!api) return json({ error: message }, status, headers);
+  if (format === "studio") return json({ error: message, code }, status, headers);
+  if (format !== "openai") return json({ error: message }, status, headers);
 
   const type = status === 401 ? "authentication_error"
     : status === 429 ? "rate_limit_error"
